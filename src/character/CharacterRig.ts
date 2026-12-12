@@ -16,6 +16,7 @@ export interface CharacterAnimationState {
   castingTimer: number;
   tiltForward: number;
   tiltSide: number;
+  fitting?: boolean;
 }
 
 interface Figure {
@@ -35,6 +36,10 @@ interface Figure {
   mounts: OutfitMounts;
 }
 
+function useSilhouetteInk(o: THREE.Object3D): void {
+  if (o instanceof THREE.Mesh && !o.userData.noOutline) o.layers.set(INK_SILHOUETTE_LAYER);
+}
+
 const side = (i: number): number => (i === 0 ? -1 : 1);
 const damp = (current: number, target: number, k: number): number => current + (target - current) * k;
 
@@ -51,7 +56,6 @@ export class CharacterRig {
   private outfit: OutfitState;
   private fig!: Figure;
   private skirt: SkirtDeform | null = null;
-  private coversCrown = false;
 
   private readonly emojiSprite: THREE.Sprite;
   private emojiTimer = 0;
@@ -71,7 +75,7 @@ export class CharacterRig {
 
     const emojiMat = new THREE.SpriteMaterial({ map: this.makeBubbleTexture('❤️'), transparent: true, depthTest: false });
     this.emojiSprite = new THREE.Sprite(emojiMat);
-    this.emojiSprite.position.set(0, 2.62, 0);
+    this.emojiSprite.position.set(0, 2.56, 0);
     this.emojiSprite.scale.set(0.85, 0.85, 1);
     this.emojiSprite.visible = false;
     this.emojiSprite.userData.noOutline = true;
@@ -80,7 +84,7 @@ export class CharacterRig {
     this.labelSprite = new THREE.Sprite(
       new THREE.SpriteMaterial({ map: this.makeNameTagTexture(this.displayName()), transparent: true, depthTest: false }),
     );
-    this.labelSprite.position.set(0, 2.5, 0);
+    this.labelSprite.position.set(0, 2.36, 0);
     this.labelSprite.scale.set(1.2, 0.42, 1);
     this.labelSprite.visible = showNameTag;
     this.labelSprite.userData.noOutline = true;
@@ -128,7 +132,7 @@ export class CharacterRig {
     hips.add(spine);
     // Torso + neck skin
     limb(spine, skin, a.torso, a.torsoZ, 28);
-    limb(spine, skin, [[a.neckY - 0.06, 0.0], [a.neckY - 0.05, 0.05], [a.neckY + 0.05, 0.05], [a.headPivotY + 0.08, 0.048], [a.headPivotY + 0.1, 0.0]], 0.95, 16);
+    limb(spine, skin, [[a.neckY - 0.06, 0.0], [a.neckY - 0.05, 0.046], [a.neckY + 0.05, 0.044], [a.headPivotY + 0.08, 0.046], [a.headPivotY + 0.1, 0.0]], 0.95, 16);
     const torsoMount = new THREE.Group();
     spine.add(torsoMount);
 
@@ -149,21 +153,15 @@ export class CharacterRig {
     backInner.position.set(0, -0.1, 0.05);
     backHair.add(backInner);
     buildHair(this.character, hair, backInner);
-    hair.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh && !o.userData.noOutline) o.layers.set(INK_SILHOUETTE_LAYER);
-    });
+
     // Bake the static hair into a handful of meshes; curls above the hat line stay
     // separate so covering hats can hide them.
-    mergeStatic(hair, [backHair], (_m, p) => (p.y > 0.05 ? 'crown' : 'base'));
+    mergeStatic(hair, [backHair], m => (m.userData.crown ? 'crown' : 'base'));
     mergeStatic(backInner);
     const hatMount = new THREE.Group();
     hatMount.name = 'hat-mount';
-    if (this.character === 'theo') {
-      hatMount.scale.setScalar(1.13);
-      hatMount.position.y = 0.025;
-    } else {
-      hatMount.scale.setScalar(1.05);
-    }
+    hatMount.scale.setScalar(this.character === 'theo' ? 1.14 : 1.09);
+    hatMount.position.y = 0.016;
     headParts.group.add(hatMount);
 
     // Arms
@@ -176,7 +174,7 @@ export class CharacterRig {
       const sh = new THREE.Group();
       sh.position.set(s * a.shoulderX, a.shoulderY, 0);
       spine.add(sh);
-      ellipsoid(sh, skin, [-s * 0.012, -0.004, 0], [a.armR + 0.012, a.armR + 0.016, a.armR + 0.01]);
+      ellipsoid(sh, skin, [-s * 0.012, -0.004, 0], [a.armR + 0.009, a.armR + 0.01, a.armR + 0.009]);
       limb(sh, skin, [[-a.upperArm - 0.035, 0.0], [-a.upperArm - 0.02, a.armR * 0.7], [-a.upperArm, a.armR * 0.85], [-a.upperArm * 0.5, a.armR * 0.95], [-0.05, a.armR * 1.1], [0.02, a.armR * 1.05], [0.05, 0.0]], 1, 18);
       const um = new THREE.Group();
       sh.add(um);
@@ -187,16 +185,16 @@ export class CharacterRig {
       limb(el, skin, [[-a.forearm - 0.02, 0.0], [-a.forearm - 0.012, a.armR * 0.62], [-a.forearm + 0.01, a.armR * 0.7], [-a.forearm * 0.5, a.armR * 0.78], [-0.04, a.armR * 0.85], [0.0, a.armR * 0.85], [0.03, a.armR * 0.6], [0.045, 0.0]], 1, 16);
       const fm = new THREE.Group();
       el.add(fm);
-      // Soft mitten hand (one smooth lathe, flattened) with a small thumb.
+      // Flatten the palm and angle the thumb away from the fingers.
       const hand = new THREE.Group();
       hand.position.set(0, -a.forearm - 0.005, 0.004);
-      hand.rotation.y = s * -0.25;
+      hand.rotation.y = s * -0.52;
       el.add(hand);
       const R = a.armR;
       const palm = limb(hand, skin, [[-R * 2.25, 0.0], [-R * 2.1, R * 0.62], [-R * 1.7, R * 0.95], [-R * 1.05, R * 1.02], [-R * 0.4, R * 0.86], [0.0, R * 0.66], [R * 0.2, 0.0]], 1, 16);
-      palm.scale.set(0.62, 1, 1);
-      const thumb = ellipsoid(hand, skin, [-s * R * 0.32, -R * 0.9, R * 0.62], [R * 0.3, R * 0.62, R * 0.34]);
-      thumb.rotation.x = 0.35;
+      palm.scale.set(0.72, 1.18, 0.96);
+      const thumb = ellipsoid(hand, skin, [-s * R * 0.32, -R * 1.03, R * 0.89], [R * 0.29, R * 0.73, R * 0.33]);
+      thumb.rotation.x = -0.42;
       thumb.rotation.z = s * 0.3;
       shoulder.push(sh);
       elbow.push(el);
@@ -232,7 +230,9 @@ export class CharacterRig {
         buildSock(sock, a.legR * 0.62);
       }
       const shoe = buildShoe(this.character);
+      mergeStatic(shoe);
       shoe.position.y = -a.shin - ankleHeight;
+      shoe.rotation.y = s * 0.105;
       kn.add(shoe);
       thigh.push(th);
       knee.push(kn);
@@ -240,9 +240,7 @@ export class CharacterRig {
       shinMount.push(smt);
     }
 
-    root.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) o.castShadow = true;
-    });
+    root.traverse(useSilhouetteInk);
 
     this.fig = {
       root,
@@ -300,16 +298,15 @@ export class CharacterRig {
       }
     }
     buildShirt(m, outfit.shirt, outfit.shirtColor);
-    const pants = buildPants(m, outfit.pants, outfit.pantsColor);
+    const pants = buildPants(m, outfit.pants, outfit.pantsColor, outfit.shirt === 'fitted-top');
     this.skirt = pants.skirt;
-    this.coversCrown = buildHat(m, outfit.hat, outfit.hatColor).coversCrown;
-    for (const g of groups)
-      g.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) o.castShadow = true;
-      });
+    const coversCrown = buildHat(m, outfit.hat, outfit.hatColor).coversCrown;
+    // Keep tiny internal seams out of the ink pass at gameplay scale.
+    for (const g of groups) g.traverse(useSilhouetteInk);
     // Tuck hair under covering hats.
     for (const o of this.fig.hair.children) {
-      if (o.userData.bucket === 'crown') o.visible = !this.coversCrown;
+      if (o.userData.bucket === 'crown') o.visible = !coversCrown;
+      if (o.userData.bucket === 'base') o.scale.setScalar(coversCrown ? 0.95 : 1);
     }
   }
 
@@ -415,16 +412,21 @@ export class CharacterRig {
     const elX = [-0.14, -0.14];
     const skirtScale = this.skirt && this.outfit.pants === 'maxi-skirt' ? 0.7 : 1;
 
-    if (anim.sitting) {
-      bodyY = -0.38;
+    if (anim.fitting) {
+      shZ[0] = -0.77;
+      shZ[1] = 0.77;
+      elX[0] = elX[1] = -0.055;
+      kneeX[0] = kneeX[1] = 0;
+    } else if (anim.sitting) {
+      bodyY = -f.a.thigh * (1 - Math.cos(1.45)) * f.a.scale;
       spineX = -0.04;
       thighX[0] = thighX[1] = -1.45;
       thighZ[0] = -0.12;
       thighZ[1] = 0.12;
       kneeX[0] = kneeX[1] = 1.45;
       shX[0] = shX[1] = -0.45;
-      shZ[0] = -0.12;
-      shZ[1] = 0.12;
+      shZ[0] = -0.24;
+      shZ[1] = 0.24;
       elX[0] = elX[1] = -0.7;
       headY = Math.sin(t * 0.4) * 0.25;
       headX = 0.05 + Math.sin(t * 0.7) * 0.03;
@@ -476,7 +478,7 @@ export class CharacterRig {
         kneeX[i] = 0.08 + Math.max(0, -Math.cos(ph)) * amp * (1.5 + run * 0.9) + run * 0.12;
         shX[i] = -Math.sin(ph) * amp * (0.85 + run * 0.25);
         elX[i] = -0.25 - run * 0.85 - Math.max(0, -Math.sin(ph)) * 0.25;
-        shZ[i] = side(i) * (0.07 + run * 0.06);
+        shZ[i] = side(i) * (0.17 + run * 0.06);
       }
       bodyY = Math.abs(Math.cos(p)) * (0.035 + run * 0.03) - 0.01 - run * 0.03;
       spineX = 0.05 + run * 0.12;
@@ -490,8 +492,8 @@ export class CharacterRig {
       spineX = breathe * 0.012;
       headY = Math.sin(t * 0.37) * 0.22 + Math.sin(t * 0.91) * 0.06;
       headX = Math.sin(t * 0.53) * 0.04;
-      shZ[0] = -0.08 - breathe * 0.012;
-      shZ[1] = 0.08 + breathe * 0.012;
+      shZ[0] = -0.195 - breathe * 0.012;
+      shZ[1] = 0.195 + breathe * 0.012;
       // Weight shift
       thighZ[0] = -0.02;
       thighZ[1] = 0.03 + Math.sin(t * 0.3) * 0.015;
@@ -526,7 +528,7 @@ export class CharacterRig {
 
     // Blink
     this.blinkTimer -= dt;
-    if (this.blinkTimer <= 0 && this.blinkT < 0) {
+    if (!anim.fitting && this.blinkTimer <= 0 && this.blinkT < 0) {
       this.blinkT = 0;
       this.blinkTimer = 2.2 + Math.random() * 3.5;
     }
@@ -551,43 +553,38 @@ export class CharacterRig {
     this.deformSkirt();
   }
 
-  /** Bends the skirt so it follows the legs instead of being pierced by them. */
+  /** Skin each side of the skirt to the corresponding leg. Blend from the
+   * waist into the thighs, then wrap the lower panel around both knees. */
   private deformSkirt(): void {
     const sk = this.skirt;
     if (!sk) return;
-    const f = this.fig;
-    const pos = sk.mesh.geometry.attributes.position as THREE.BufferAttribute;
-    const arr = pos.array as Float32Array;
-    const base = sk.base;
-    const tL = f.thigh[0].rotation.x;
-    const tR = f.thigh[1].rotation.x;
-    const xw = f.a.hipX * 1.6;
-    for (let i = 0; i < arr.length; i += 3) {
-      const x = base[i];
-      const y = base[i + 1] - sk.pivotY;
-      const z = base[i + 2];
-      if (y >= 0) {
-        arr[i + 1] = base[i + 1];
-        arr[i + 2] = z;
-        continue;
-      }
-      const wR = THREE.MathUtils.smoothstep(x, -xw, xw);
-      // Follow each leg; the cloth between legs takes the average, damped.
-      const across = 1 - Math.abs(wR - 0.5) * 2;
-      let ang = tL * (1 - wR) + tR * wR;
-      ang *= 0.82 - across * 0.12;
-      // Forward lift stronger (sitting), backward swing softer.
-      if (ang > 0) ang *= 0.85;
-      const fall = THREE.MathUtils.smoothstep(-y, 0.0, 0.22);
-      const a2 = ang * fall;
-      const c = Math.cos(a2);
-      const s = Math.sin(a2);
-      // Full rotation when lifting forward (sitting); softer when swinging back.
-      const zk = a2 < 0 ? 1 : 0.35;
-      arr[i + 1] = y * c - z * s * zk + sk.pivotY + (a2 < 0 ? -s * 0.03 : 0);
-      arr[i + 2] = y * s + z * (c * zk + 1 - zk);
+    const { a, thigh, knee } = this.fig;
+    const pos = sk.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const p = sk.base;
+    const angles = thigh.map(t => t.rotation.x);
+    const bends = knee.map(k => k.rotation.x);
+    for (let i = 0; i < pos.count; i++) {
+      const x = p[3 * i];
+      const y = p[3 * i + 1] - sk.pivotY;
+      const z = p[3 * i + 2];
+      if (y >= 0) continue;
+      const mix = THREE.MathUtils.smoothstep(x, -a.hipX, a.hipX);
+      const hip = THREE.MathUtils.lerp(angles[0], angles[1], mix);
+      const bend = THREE.MathUtils.lerp(bends[0], bends[1], mix);
+      const spread = THREE.MathUtils.lerp(thigh[0].rotation.z, thigh[1].rotation.z, mix);
+      const fall = THREE.MathUtils.smoothstep(-y, 0, 0.09);
+      const upper = Math.max(y, -a.thigh);
+      const lower = y - upper;
+      const turn = THREE.MathUtils.smoothstep(-y, a.thigh - 0.14, a.thigh + 0.14);
+      const normal = hip * fall + bend * turn;
+      const cy = upper * Math.cos(hip * fall) + lower * Math.cos(hip + bend);
+      const cz = upper * Math.sin(hip * fall) + lower * Math.sin(hip + bend);
+      // Broaden the cloth where the two legs pull in opposite directions.
+      const depth = z * (1 + Math.abs(angles[0] - angles[1]) * fall * 0.28);
+      pos.setXYZ(i, x - upper * Math.sin(spread), sk.pivotY + cy - depth * Math.sin(normal), cz + depth * Math.cos(normal));
     }
     pos.needsUpdate = true;
     sk.mesh.geometry.computeVertexNormals();
+    sk.mesh.geometry.computeBoundingSphere();
   }
 }

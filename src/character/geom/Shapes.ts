@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { getToonGradientMap } from '../../rendering/ToonMaterial.ts';
 
 /**
  * Shared procedural modelling helpers for the character rig.
@@ -9,6 +8,11 @@ import { getToonGradientMap } from '../../rendering/ToonMaterial.ts';
  */
 
 export type V3 = [number, number, number];
+
+// Stepped cel shadows for the figures only. Scenery keeps its own ramp.
+const bands = new THREE.DataTexture(new Uint8Array([78, 148, 240, 255]), 4, 1, THREE.RedFormat);
+bands.magFilter = bands.minFilter = THREE.NearestFilter;
+bands.needsUpdate = true;
 
 const palette = new Map<string, THREE.MeshToonMaterial>();
 
@@ -27,7 +31,7 @@ export function toon(color: THREE.ColorRepresentation, opts: ToonOpts = {}): THR
   if (!mat) {
     mat = new THREE.MeshToonMaterial({
       color: new THREE.Color(color),
-      gradientMap: getToonGradientMap(),
+      gradientMap: bands,
       side: opts.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
       vertexColors: opts.vertexColors ?? false,
       transparent: opts.transparent ?? false,
@@ -68,9 +72,9 @@ export function mesh(
   return m;
 }
 
-const unitSphere = new THREE.SphereGeometry(1, 24, 16);
+const unitSphere = new THREE.SphereGeometry(1, 14, 10);
 unitSphere.userData.shared = true;
-const unitSphereHi = new THREE.SphereGeometry(1, 36, 24);
+const unitSphereHi = new THREE.SphereGeometry(1, 24, 16);
 unitSphereHi.userData.shared = true;
 
 /** Ellipsoid using a shared unit sphere (never disposed). */
@@ -124,7 +128,7 @@ export function shellGeometry(profile: [number, number][], o: ShellOptions = {})
   const foldDepth = o.foldDepth ?? 0;
   const foldFade = o.foldFade ?? 0.7;
   const hemWave = o.hemWave ?? 0;
-  const segments = o.segments ?? 56;
+  const segments = o.segments ?? Math.max(24, folds * 2);
   const full = o.thetaStart === undefined && o.thetaEnd === undefined;
   const t0 = o.thetaStart ?? -Math.PI;
   const t1 = o.thetaEnd ?? Math.PI;
@@ -195,7 +199,7 @@ export function tube(
   radial = 6,
 ): THREE.Mesh {
   const c = curve(points, closed);
-  const g = new THREE.TubeGeometry(c, Math.max(12, points.length * 6), radius, radial, closed);
+  const g = new THREE.TubeGeometry(c, Math.max(10, points.length * 2), radius, radial, closed);
   return mesh(g, color, parent);
 }
 
@@ -258,7 +262,7 @@ export function sweepGeometry(
       if (r < rows && s < sides) {
         const k = r * (sides + 1) + s;
         const n = k + sides + 1;
-        indices.push(k, n, k + 1, k + 1, n, n + 1);
+        indices.push(k, k + 1, n, k + 1, n + 1, n);
       }
     }
   }
@@ -358,7 +362,7 @@ export function smoothstep(x: number, a: number, b: number): number {
 
 /**
  * Bakes static descendant meshes of `group` into one mesh per material/flags,
- * cutting draw calls (hair is ~200 pieces). `skip` subtrees are left alone;
+ * cutting draw calls. `skip` subtrees are left alone;
  * `bucket` lets callers keep separately-toggled sets apart.
  */
 export function mergeStatic(group: THREE.Group, skip: THREE.Object3D[] = [], bucket: (m: THREE.Mesh, local: THREE.Vector3) => string = () => ''): void {

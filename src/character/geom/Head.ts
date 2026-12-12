@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { CharacterId } from '../../../shared/protocol.ts';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { ellipsoid, mesh, toon, tube, type V3 } from './Shapes.ts';
+import { ellipsoid, gridGeometry, mesh, toon, type V3 } from './Shapes.ts';
 
 /** Shared proportions for the rig (units ≈ metres before per-character scale). */
 export interface Anatomy {
@@ -32,19 +32,19 @@ export function anatomyFor(character: CharacterId): Anatomy {
   if (character === 'theo') {
     return {
       character,
-      skin: '#f2cfb2',
-      skinShade: '#d9a58a',
-      hipY: 0.9,
+      skin: '#f7b5a3',
+      skinShade: '#ce786f',
+      hipY: 0.995,
       hipX: 0.092,
-      thigh: 0.4,
-      shin: 0.39,
-      shoulderX: 0.205,
+      thigh: 0.45,
+      shin: 0.435,
+      shoulderX: 0.183,
       shoulderY: 0.46,
-      upperArm: 0.27,
-      forearm: 0.24,
+      upperArm: 0.286,
+      forearm: 0.26,
       neckY: 0.53,
-      headPivotY: 0.63,
-      headCenter: 0.27,
+      headPivotY: 0.606,
+      headCenter: 0.142,
       torso: [
         [-0.1, 0.0],
         [-0.09, 0.12],
@@ -59,26 +59,26 @@ export function anatomyFor(character: CharacterId): Anatomy {
         [0.58, 0.0],
       ],
       torsoZ: 0.66,
-      armR: 0.057,
-      legR: 0.07,
+      armR: 0.046,
+      legR: 0.066,
       scale: 1.06,
     };
   }
   return {
     character,
-    skin: '#f4d4bd',
-    skinShade: '#dfab92',
-    hipY: 0.88,
+    skin: '#ffbfba',
+    skinShade: '#de7f80',
+    hipY: 0.98,
     hipX: 0.088,
-    thigh: 0.395,
-    shin: 0.38,
-    shoulderX: 0.19,
+    thigh: 0.445,
+    shin: 0.43,
+    shoulderX: 0.166,
     shoulderY: 0.445,
-    upperArm: 0.26,
-    forearm: 0.23,
+    upperArm: 0.275,
+    forearm: 0.25,
     neckY: 0.52,
-    headPivotY: 0.615,
-    headCenter: 0.265,
+    headPivotY: 0.596,
+    headCenter: 0.142,
     torso: [
       [-0.1, 0.0],
       [-0.09, 0.125],
@@ -93,190 +93,199 @@ export function anatomyFor(character: CharacterId): Anatomy {
       [0.56, 0.0],
     ],
     torsoZ: 0.68,
-    armR: 0.048,
-    legR: 0.064,
-    scale: 0.95,
+    armR: 0.042,
+    legR: 0.061,
+    scale: 0.98,
   };
 }
 
-/** Head shape as a deformation of the unit sphere. Front is +Z. */
-export function headSurface(d: THREE.Vector3, out = new THREE.Vector3()): THREE.Vector3 {
-  let x = d.x * 0.3;
-  let y = d.y * 0.315;
-  let z = d.z * 0.285;
-  if (d.z < 0) z *= 1.08; // fuller cranium at the back
-  if (d.y < 0) {
-    const t = -d.y;
-    // Soft jaw tapering into a small rounded chin.
-    x *= 1 - 0.24 * t * t;
-    if (d.z > 0) {
-      z *= 1 - 0.04 * t;
-      y -= 0.018 * t * t * d.z;
-    } else {
-      z *= 1 - 0.18 * t * t;
-    }
-  }
-  // Slightly flatter face plane, rounder cheeks.
-  if (d.z > 0.5) z = 0.5 * 0.285 + (z - 0.5 * 0.285) * 0.78;
-  const cheek = Math.exp(-Math.pow((d.y + 0.32) / 0.28, 2)) * Math.max(0, d.z) * Math.abs(d.x);
-  x *= 1 + 0.07 * cheek;
-  return out.set(x, y, z);
-}
+// Rows from chin to crown. Moving the lower rings forward defines the jaw
+// in profile while leaving room behind the chin for the neck pivot.
+const profile: [y: number, width: number, front: number, back: number][] = [
+  [-0.31, 0, 0.146, 0.146],
+  [-0.294, 0.073, 0.191, 0.053],
+  [-0.252, 0.139, 0.22, -0.062],
+  [-0.174, 0.223, 0.235, -0.177],
+  [-0.102, 0.262, 0.248, -0.247],
+  [-0.04, 0.274, 0.247, -0.282],
+  [0.049, 0.281, 0.258, -0.296],
+  [0.155, 0.25, 0.226, -0.265],
+  [0.24, 0.181, 0.162, -0.2],
+  [0.292, 0.097, 0.082, -0.112],
+  [0.31, 0, -0.014, -0.014],
+];
 
-export interface HeadParts {
-  group: THREE.Group;
-  head: THREE.Mesh;
-  eyes: THREE.Group[];
-}
-
-
-let headTemplate: THREE.BufferGeometry | null = null;
-function headGeometry(): THREE.BufferGeometry {
-  if (headTemplate) return headTemplate;
-  let g: THREE.BufferGeometry = new THREE.SphereGeometry(1, 56, 40);
+function makeHead(): THREE.BufferGeometry {
+  const g = gridGeometry(profile.length - 1, 40, (u, v) => {
+    const [y, width, front, back] = profile[Math.round(v * (profile.length - 1))];
+    const a = (u - 0.5) * 2 * Math.PI;
+    const x = Math.sin(a) * width;
+    const z = Math.cos(a);
+    // Slightly flatten the eye plane and break the cheek into the temples.
+    const depth = z > 0 ? z * (1 + 0.24 * (1 - z)) : z;
+    return [x, y, (front + back + (front - back) * depth) / 2];
+  });
   g.deleteAttribute('uv');
   g.deleteAttribute('normal');
-  g = mergeVertices(g, 1e-4);
-  const p = g.attributes.position;
-  const v = new THREE.Vector3();
-  const o = new THREE.Vector3();
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i).normalize();
-    headSurface(v, o);
-    p.setXYZ(i, o.x, o.y, o.z);
-  }
-  g.computeVertexNormals();
-  g.userData.shared = true;
-  headTemplate = g;
-  return g;
+  const head = mergeVertices(g);
+  head.computeVertexNormals();
+  head.userData.shared = true;
+  return head;
 }
 
-const raycaster = new THREE.Raycaster();
-/** Surface point + normal on the face for a given x/y (front projection). */
-function facePoint(head: THREE.Mesh, x: number, y: number, lift = 0): { p: THREE.Vector3; n: THREE.Vector3 } {
-  raycaster.set(new THREE.Vector3(x, y, 1), new THREE.Vector3(0, 0, -1));
-  const hit = raycaster.intersectObject(head, false)[0];
-  const p = hit ? hit.point.clone() : new THREE.Vector3(x, y, 0.25);
-  // Analytic ellipsoid normal is smoother than the triangle normal.
-  const n = new THREE.Vector3(p.x / 0.09, p.y / 0.1, p.z / 0.08).normalize();
-  p.addScaledVector(n, lift);
-  return { p, n };
+const headGeometry = makeHead();
+type Point = [number, number];
+
+/** Thin, filled strokes laid over the face. Each eye has its own blink pivot. */
+function paint(parent: THREE.Group, project: (x: number, y: number, lift: number) => V3) {
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const fill = (tint: string, layer: number, points: Point[]): void => {
+    const offset = positions.length / 3;
+    const color = new THREE.Color(tint);
+    for (const [x, y] of points) {
+      positions.push(...project(x, y, 0.007 + layer * 0.002));
+      colors.push(color.r, color.g, color.b);
+    }
+    for (const tri of THREE.ShapeUtils.triangulateShape(
+      points.map(([x, y]) => new THREE.Vector2(x, y)),
+      [],
+    )) {
+      indices.push(...tri.map((i) => offset + i));
+    }
+  };
+  const finish = (): void => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    g.setIndex(indices);
+    g.computeVertexNormals();
+    const detail = mesh(g, toon('#ffffff', { vertexColors: true, doubleSide: true }), parent);
+    detail.userData.noOutline = true;
+    detail.castShadow = false;
+  };
+  return { fill, finish };
 }
 
-function onFace(head: THREE.Mesh, pts: [number, number][], lift: number): V3[] {
-  return pts.map(([x, y]) => facePoint(head, x, y, lift).p.toArray() as V3);
-}
-
-/**
- * Builds a sculpted head (local origin = head centre) with geometric eyes, brows,
- * nose, mouth, ears and blush, styled after the reference photos.
- */
-export function buildHead(a: Anatomy): HeadParts {
+export function buildHead(a: Anatomy) {
   const group = new THREE.Group();
   group.name = 'head';
+  // Keep hats, hair and features in the same local modelling units.
+  group.scale.set(0.53, 0.55, 0.55);
   const skin = toon(a.skin);
-  const head = mesh(headGeometry(), skin, group);
+  const head = mesh(headGeometry, skin, group);
   head.name = 'sculpted-head';
-  head.updateMatrixWorld(true);
-
   const theo = a.character === 'theo';
-  const browColor = theo ? '#9a7445' : '#3b2b25';
-  const lashColor = '#231c1e';
-  const irisColor = theo ? '#4a3a2c' : '#2a1d1a';
-
-  // Ears
-  for (const side of [-1, 1]) {
-    const ear = ellipsoid(group, skin, [side * 0.292, -0.035, -0.015], [0.042, 0.068, 0.032]);
-    ear.rotation.y = side * 0.35;
-    ellipsoid(group, a.skinShade, [side * 0.304, -0.035, 0.0], [0.022, 0.042, 0.016]);
-  }
-
-  // Eyes: soft vertical ovals with a highlight, like painted cels.
   const eyes: THREE.Group[] = [];
-  for (const side of [-1, 1]) {
-    const ex = side * 0.102;
-    const ey = -0.03;
-    const { p, n } = facePoint(head, ex, ey, 0.002);
+  const ray = new THREE.Raycaster();
+  const depth = (x: number, y: number): number => {
+    ray.set(new THREE.Vector3(x, y, 1), new THREE.Vector3(0, 0, -1));
+    return ray.intersectObject(head, false)[0].point.z;
+  };
+  const ink = '#261e2b';
+  const face = paint(group, (x, y, lift) => [x, y, depth(x, y) + lift]);
+  for (const s of [-1, 1]) {
+    ellipsoid(group, skin, [s * 0.278, -0.068, 0.004], [0.047, 0.068, 0.04]);
+    ellipsoid(group, a.skinShade, [s * 0.297, -0.069, 0.028], [0.019, 0.035, 0.014]);
     const eye = new THREE.Group();
-    eye.position.copy(p);
-    eye.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+    const ex = s * 0.113;
+    const ey = -0.062;
+    eye.position.set(ex, ey, depth(ex, ey));
     group.add(eye);
-    const white = ellipsoid(eye, '#fbf6ee', [0, 0, 0], [0.037, 0.043, 0.008]);
-    white.userData.noOutline = true;
-    const iris = ellipsoid(eye, irisColor, [side * 0.004, -0.004, 0.005], [0.027, 0.036, 0.008]);
-    iris.userData.noOutline = true;
-    const pupil = ellipsoid(eye, '#120d0e', [side * 0.004, -0.006, 0.009], [0.014, 0.019, 0.006]);
-    pupil.userData.noOutline = true;
-    const glint = ellipsoid(eye, '#ffffff', [side * -0.008, 0.012, 0.014], [0.0085, 0.0105, 0.004]);
-    glint.userData.noOutline = true;
-    const glint2 = ellipsoid(eye, '#ffffff', [side * 0.01, -0.017, 0.013], [0.004, 0.004, 0.003]);
-    glint2.userData.noOutline = true;
-    // Upper lash line
-    const lash: V3[] = theo
-      ? [
-          [-side * 0.04, 0.012, 0.008],
-          [-side * 0.012, 0.042, 0.012],
-          [side * 0.022, 0.04, 0.012],
-          [side * 0.042, 0.018, 0.008],
-        ]
-      : [
-          [-side * 0.04, 0.008, 0.008],
-          [-side * 0.012, 0.042, 0.012],
-          [side * 0.024, 0.04, 0.012],
-          [side * 0.046, 0.022, 0.008],
-          [side * 0.062, 0.036, 0.004],
-        ];
-    const lashMesh = tube(eye, lashColor, lash, theo ? 0.0065 : 0.0075, false, 5);
-    lashMesh.userData.noOutline = true;
     eyes.push(eye);
-
-    // Brows
-    const brow = onFace(
-      head,
-      [
-        [side * 0.055, 0.058],
-        [side * 0.1, 0.072],
-        [side * 0.148, 0.062],
-      ],
-      0.004,
+    const brush = paint(eye, (x, y, lift) => [s * x, y, depth(ex + s * x, ey + y) - eye.position.z + lift]);
+    // Shared outer corners keep the iris tucked under the tapered upper lid.
+    brush.fill('#fff5e9', 0, [
+      [-0.062, -0.008],
+      [-0.026, 0.023],
+      [0.021, 0.029],
+      [0.059, 0.021],
+      [0.028, -0.022],
+      [-0.023, -0.027],
+    ]);
+    brush.fill(ink, 1, [
+      [-0.033, 0.021],
+      [0.027, 0.026],
+      [0.023, -0.012],
+      [0.009, -0.026],
+      [-0.016, -0.027],
+      [-0.031, -0.012],
+    ]);
+    brush.fill(theo ? '#477175' : '#97514c', 2, [
+      [-0.026, -0.011],
+      [0.019, -0.008],
+      [0.008, -0.022],
+      [-0.014, -0.022],
+    ]);
+    brush.fill('#ffffff', 3, [
+      [-0.019, 0.012],
+      [-0.006, 0.014],
+      [-0.005, 0.002],
+      [-0.018, 0],
+    ]);
+    brush.fill(ink, 4, [
+      [-0.069, -0.013],
+      [-0.037, 0.024],
+      [0.008, 0.042],
+      [0.053, 0.036],
+      [theo ? 0.071 : 0.086, theo ? 0.036 : 0.053],
+      [0.047, 0.003],
+      [0.042, 0.015],
+      [0.009, 0.02],
+      [-0.032, 0.012],
+    ]);
+    brush.finish();
+    const mirror = (pts: Point[]): Point[] => pts.map(([x, y]) => [s * x, y]);
+    face.fill(
+      theo ? '#76442e' : ink,
+      2,
+      mirror([
+        [0.047, 0.015],
+        [0.128, 0.048],
+        [0.194, 0.037],
+        [0.135, theo ? 0.075 : 0.066],
+        [0.057, 0.039],
+      ]),
     );
-    tube(group, browColor, brow, theo ? 0.0085 : 0.0068, false, 5).userData.noOutline = true;
-
-    // Blush
-    const cheek = facePoint(head, side * 0.165, -0.1, 0.001);
-    const blush = ellipsoid(group, toon('#f2a39b', { transparent: true, opacity: 0.55 }), cheek.p.toArray() as V3, [0.045, 0.026, 0.01]);
-    blush.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), cheek.n);
-    blush.userData.noOutline = true;
+    face.fill(
+      theo ? '#f4988b' : '#ff9f9d',
+      1,
+      mirror([
+        [0.131, -0.12],
+        [0.165, -0.106],
+        [0.207, -0.111],
+        [0.183, -0.135],
+        [0.155, -0.136],
+      ]),
+    );
   }
 
-  // Nose: a tiny soft bump with a shaded underside.
-  const nose = facePoint(head, 0, -0.085, -0.004);
-  const noseMesh = ellipsoid(group, skin, nose.p.toArray() as V3, [0.022, 0.026, 0.022]);
-  noseMesh.userData.noOutline = true;
-  const nostril = facePoint(head, 0, -0.103, 0.006);
-  ellipsoid(group, a.skinShade, nostril.p.toArray() as V3, [0.014, 0.006, 0.006]).userData.noOutline = true;
-
-  // Mouth
-  const mouth = onFace(
-    head,
-    theo
-      ? [
-          [-0.036, -0.148],
-          [0, -0.158],
-          [0.036, -0.146],
-        ]
-      : [
-          [-0.03, -0.146],
-          [0, -0.155],
-          [0.03, -0.146],
-        ],
-    0.003,
+  // A small wedge, continuous with the bridge in profile.
+  const nose = new THREE.BufferGeometry();
+  nose.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute(
+      [0, -0.046, 0.245, -0.028, -0.132, 0.239, 0, -0.128, 0.289, 0.028, -0.132, 0.239, 0, -0.15, 0.237],
+      3,
+    ),
   );
-  tube(group, theo ? '#7b4a40' : '#b2505a', mouth, 0.0055, false, 5).userData.noOutline = true;
-  if (!theo) {
-    const lip = facePoint(head, 0, -0.163, 0.0);
-    ellipsoid(group, '#e8908f', lip.p.toArray() as V3, [0.02, 0.008, 0.006]).userData.noOutline = true;
-  }
-
+  nose.setIndex([0, 1, 2, 0, 2, 3, 1, 4, 2, 2, 4, 3]);
+  nose.computeVertexNormals();
+  mesh(nose, skin, group).userData.noOutline = true;
+  face.fill('#b66162', 1, [
+    [-0.021, -0.132],
+    [0.018, -0.14],
+    [-0.004, -0.149],
+  ]);
+  face.fill(theo ? '#804045' : '#9c354a', 2, [
+    [-0.054, -0.187],
+    [-0.015, -0.194],
+    [0.024, -0.193],
+    [0.052, -0.18],
+    [0.034, -0.201],
+    [-0.007, -0.207],
+  ]);
+  face.finish();
   return { group, head, eyes };
 }
