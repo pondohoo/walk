@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import type { DistrictId } from '../../shared/protocol.ts';
-import { PLANET_RADIUS, geodesicDistance, latLonToDir } from '../math/SphereMath.ts';
+import {
+  PLANET_RADIUS,
+  buildSurfaceBasis,
+  geodesicDistance,
+  latLonToDir,
+} from '../math/SphereMath.ts';
 import { createToonMaterial } from '../rendering/ToonMaterial.ts';
 
 export interface TerrainSample {
@@ -17,25 +22,55 @@ export interface PlatformCollider {
   dir: THREE.Vector3;
   surfaceRadius: number;
   diskRadius: number;
+  box?: {
+    axisX: THREE.Vector3;
+    axisZ: THREE.Vector3;
+    halfW: number;
+    halfD: number;
+  };
   isBouncy?: boolean;
   bounceSpeed?: number;
+  isIce?: boolean;
+  destructibleId?: string;
 }
 
 export interface SolidCollider {
   dir: THREE.Vector3;
   arcRadius: number;
+  baseRadius: number;
   topRadius: number;
+  destructibleId?: string;
+}
+
+export interface BoxCollider {
+  dir: THREE.Vector3;
+  axisX: THREE.Vector3;
+  axisZ: THREE.Vector3;
+  halfW: number;
+  halfD: number;
+  baseRadius: number;
+  topRadius: number;
+  destructibleId?: string;
 }
 
 export interface SitSpot {
   id: string;
   label: string;
+  district: DistrictId;
+  blurb: string;
   dir: THREE.Vector3;
-  radius: number;
+  /** Exact radial height of the seat/bench surface (or floor if isGroundMat) */
+  seatTopRadius: number;
+  /** Direction vector the seated player faces toward */
   yawDir: THREE.Vector3;
+  isGroundMat?: boolean;
+  /** Optional floating stamp collectible marker above the tourist spot */
+  markerGroup?: THREE.Group;
+  markerMesh?: THREE.Mesh;
 }
 
 export const WATER_RADIUS = 31.42;
+export const PLAYER_COLLISION_RADIUS = 0.42;
 
 const COL_GRASS = new THREE.Color('#70ad76');
 const COL_GRASS_LIGHT = new THREE.Color('#86be82');
@@ -54,9 +89,34 @@ const DIR_SHRINE = latLonToDir(10, 92);
 const DIR_SAKURA = latLonToDir(0, 180);
 const DIR_ONSEN = latLonToDir(58, 16);
 
+const _tmpDelta = new THREE.Vector3();
+const _tmpPush = new THREE.Vector3();
+const _tmpQuat = new THREE.Quaternion();
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+/** Computes world tangent X/Z axes matching alignObjectOnPlanet(obj, dir, r, yawRad). */
+export function getPlanetTangentAxes(
+  dir: THREE.Vector3,
+  yawRad = 0,
+): { axisX: THREE.Vector3; axisZ: THREE.Vector3 } {
+  const up = dir.clone().normalize();
+  const north = new THREE.Vector3(0, 1, 0);
+  const basis = buildSurfaceBasis(
+    up,
+    Math.abs(up.dot(north)) > 0.96 ? new THREE.Vector3(0, 0, 1) : north,
+  );
+  _tmpQuat.copy(basis.quaternion);
+  if (yawRad !== 0) {
+    const yawQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yawRad);
+    _tmpQuat.multiply(yawQ);
+  }
+  const axisX = new THREE.Vector3(1, 0, 0).applyQuaternion(_tmpQuat).normalize();
+  const axisZ = new THREE.Vector3(0, 0, 1).applyQuaternion(_tmpQuat).normalize();
+  return { axisX, axisZ };
 }
 
 /**
@@ -64,8 +124,8 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  */
 export function sampleTerrain(dirInput: THREE.Vector3): TerrainSample {
   const dir = dirInput.clone().normalize();
-  const lat = Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1)); // radians [-pi/2, pi/2]
-  const lon = Math.atan2(dir.x, dir.z); // radians [-pi, pi], 0 = +Z, +pi/2 = +X
+  const lat = Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1));
+  const lon = Math.atan2(dir.x, dir.z);
   const latDeg = THREE.MathUtils.radToDeg(lat);
   const lonDeg = THREE.MathUtils.radToDeg(lon);
 
@@ -74,14 +134,12 @@ export function sampleTerrain(dirInput: THREE.Vector3): TerrainSample {
   let isSnow = false;
   const color = COL_GRASS.clone();
 
-  // Gentle organic undulation across meadows
   const wave =
     Math.sin(dir.x * 5.2 + dir.z * 3.1) * 0.28 +
     Math.cos(dir.y * 6.0 - dir.z * 4.5) * 0.22;
   radius += wave * 0.6;
   if (wave > 0.1) color.lerp(COL_GRASS_LIGHT, 0.55);
 
-  // Determine dominant district by angular distance
   const dYokocho = Math.acos(THREE.MathUtils.clamp(dir.dot(DIR_YOKOCHO), -1, 1));
   const dShrine = Math.acos(THREE.MathUtils.clamp(dir.dot(DIR_SHRINE), -1, 1));
   const dSakura = Math.acos(THREE.MathUtils.clamp(dir.dot(DIR_SAKURA), -1, 1));
@@ -96,7 +154,7 @@ export function sampleTerrain(dirInput: THREE.Vector3): TerrainSample {
     else district = 'sakura-canal';
   }
 
-  // 1. Southern / West coastal bays so the globe has Messenger-like ocean shorelines
+  // 1. Southern / West coastal bays
   const seaMask = smoothstep(-24, -46, latDeg + Math.sin(lon * 3.0) * 6.5);
   if (seaMask > 0.01) {
     radius = THREE.MathUtils.lerp(radius, WATER_RADIUS - 1.25, seaMask);
@@ -107,22 +165,21 @@ export function sampleTerrain(dirInput: THREE.Vector3): TerrainSample {
     }
   }
 
-  // Equator Enoden railway berm around lat -18°
+  // Equator Enoden railway berm around lat -17.5°
   const railDist = Math.abs(latDeg + 17.5);
-  if (railDist < 3.4 && seaMask < 0.45) {
-    const tRail = 1 - smoothstep(1.2, 3.4, railDist);
-    radius = THREE.MathUtils.lerp(radius, PLANET_RADIUS + 0.16, tRail);
-    if (railDist < 1.8) {
+  if (railDist < 4.5 && seaMask < 0.55) {
+    const tRail = 1 - smoothstep(1.6, 4.5, railDist);
+    radius = THREE.MathUtils.lerp(radius, PLANET_RADIUS + 0.18, tRail);
+    if (railDist < 2.3) {
       color.lerp(COL_STONE_PATH, 0.72);
     }
   }
 
-  // 2. Neon Yokocho (+Z, lon -36..+36, lat -12..+28): leveled town plaza + asphalt street
+  // 2. Neon Yokocho (+Z)
   if (dYokocho < 0.72) {
     const plazaWeight = 1 - smoothstep(0.44, 0.72, dYokocho);
     radius = THREE.MathUtils.lerp(radius, PLANET_RADIUS + 0.06, plazaWeight);
 
-    // Main Yokocho cross streets
     const onMainStreet = Math.abs(lonDeg) < 7.5 && latDeg > -14 && latDeg < 26;
     const onCrossStreet = Math.abs(latDeg - 4) < 5.5 && Math.abs(lonDeg) < 30;
     if (onMainStreet || onCrossStreet) {
@@ -133,14 +190,13 @@ export function sampleTerrain(dirInput: THREE.Vector3): TerrainSample {
     }
   }
 
-  // 3. Torii Shrine & Bamboo Mountain (+X, lon +52..+128, lat -12..+40)
+  // 3. Torii Shrine & Bamboo Mountain (+X)
   if (dShrine < 0.74) {
     const hillFactor = 1 - smoothstep(0.18, 0.74, dShrine);
     const hillRise = hillFactor * 2.9;
     radius += hillRise;
     color.lerp(COL_MOSS, hillFactor * 0.7);
 
-    // Stone path winding up from Yokocho side to hilltop shrine
     const pathLat = (lonDeg - 54) * 0.25 - 1;
     if (lonDeg > 48 && lonDeg < 98 && Math.abs(latDeg - pathLat) < 4.2) {
       color.lerp(COL_STONE_PATH, 0.9);
@@ -148,7 +204,7 @@ export function sampleTerrain(dirInput: THREE.Vector3): TerrainSample {
     }
   }
 
-  // 4. Sakura Canal & Tea Garden (-Z, lon near +-180)
+  // 4. Sakura Canal & Tea Garden (-Z)
   const lonDiff180 = Math.abs(Math.abs(lonDeg) - 180);
   if (dSakura < 0.78) {
     const canalCurveLon = Math.sin(latDeg * 0.11) * 5.0;
@@ -167,7 +223,6 @@ export function sampleTerrain(dirInput: THREE.Vector3): TerrainSample {
   // 5. Mt. Fuji Onsen Peak (+Y North Pole)
   if (latDeg > 42) {
     const slope = smoothstep(42, 86, latDeg);
-    // Volcanic cone profile with gentle flat crater rim at very top
     let coneHeight = Math.pow(slope, 1.35) * 7.2;
     if (latDeg > 84) {
       const crater = smoothstep(84, 90, latDeg);
@@ -185,7 +240,7 @@ export function sampleTerrain(dirInput: THREE.Vector3): TerrainSample {
     }
   }
 
-  // Onsen stone terrace ledge on Fuji's front-right shoulder
+  // Onsen stone terrace ledge on Fuji's shoulder
   const dOnsen = Math.acos(THREE.MathUtils.clamp(dir.dot(DIR_ONSEN), -1, 1));
   if (dOnsen < 0.24) {
     const tOnsen = 1 - smoothstep(0.11, 0.24, dOnsen);
@@ -209,16 +264,17 @@ export class PlanetTerrain {
   readonly terrainMesh: THREE.Mesh;
   readonly waterMesh: THREE.Mesh;
   readonly platforms: PlatformCollider[] = [];
-  readonly dynamicLotusPads: PlatformCollider[] = [];
+  readonly dynamicPlatforms: PlatformCollider[] = [];
   readonly solids: SolidCollider[] = [];
+  readonly boxes: BoxCollider[] = [];
   readonly sitSpots: SitSpot[] = [];
+  readonly disabledDestructibles = new Set<string>();
 
   private readonly waterMaterial: THREE.MeshToonMaterial;
   private readonly waterBasePositions: Float32Array;
   private time = 0;
 
   constructor(scene: THREE.Scene) {
-    // High-resolution seamless sphere displaced by sampleTerrain
     const geo = new THREE.IcosahedronGeometry(1, 6);
     const posAttr = geo.attributes.position as THREE.BufferAttribute;
     const colors = new Float32Array(posAttr.count * 3);
@@ -241,7 +297,6 @@ export class PlanetTerrain {
     this.terrainMesh.receiveShadow = true;
     this.root.add(this.terrainMesh);
 
-    // Stylized turquoise cel water sphere
     const waterGeo = new THREE.IcosahedronGeometry(WATER_RADIUS, 5);
     this.waterBasePositions = new Float32Array(
       (waterGeo.attributes.position as THREE.BufferAttribute).array,
@@ -257,10 +312,53 @@ export class PlanetTerrain {
     scene.add(this.root);
   }
 
-  /**
-   * Computes ground radius at unit direction `dir` including walkable platforms and lotus pads,
-   * plus whether the player is currently touching a bouncy lotus pad.
-   */
+  addBoxSolid(
+    dir: THREE.Vector3,
+    yawRad: number,
+    width: number,
+    depth: number,
+    baseRadius: number,
+    height: number,
+    destructibleId?: string,
+  ): void {
+    const { axisX, axisZ } = getPlanetTangentAxes(dir, yawRad);
+    this.boxes.push({
+      dir: dir.clone().normalize(),
+      axisX,
+      axisZ,
+      halfW: width * 0.5,
+      halfD: depth * 0.5,
+      baseRadius,
+      topRadius: baseRadius + height,
+      destructibleId,
+    });
+  }
+
+  addBoxPlatform(
+    id: string,
+    dir: THREE.Vector3,
+    yawRad: number,
+    width: number,
+    depth: number,
+    surfaceRadius: number,
+    destructibleId?: string,
+  ): void {
+    const { axisX, axisZ } = getPlanetTangentAxes(dir, yawRad);
+    this.platforms.push({
+      id,
+      dir: dir.clone().normalize(),
+      surfaceRadius,
+      diskRadius: Math.hypot(width * 0.5, depth * 0.5) + 0.35,
+      box: {
+        axisX,
+        axisZ,
+        halfW: width * 0.5 + 0.15,
+        halfD: depth * 0.5 + 0.15,
+      },
+      destructibleId,
+    });
+  }
+
   getGroundHeight(
     dir: THREE.Vector3,
     currentRadius: number,
@@ -269,54 +367,114 @@ export class PlanetTerrain {
     groundRadius: number;
     sample: TerrainSample;
     onBouncyPad: PlatformCollider | null;
+    onIce: boolean;
   } {
     const sample = sampleTerrain(dir);
     let groundRadius = Math.max(sample.radius, WATER_RADIUS + 0.04);
     let onBouncyPad: PlatformCollider | null = null;
+    let onIce = false;
 
-    const allPlatforms = [...this.platforms, ...this.dynamicLotusPads];
-    for (const p of allPlatforms) {
+    const checkPlatform = (p: PlatformCollider): void => {
+      if (p.destructibleId && this.disabledDestructibles.has(p.destructibleId)) return;
       const arc = geodesicDistance(dir, p.dir, PLANET_RADIUS);
-      if (arc <= p.diskRadius) {
-        const withinSnap =
-          currentRadius >= p.surfaceRadius - 0.95 &&
-          (radialVelocity <= 0.35 || currentRadius >= p.surfaceRadius - 0.15);
-        if (withinSnap && p.surfaceRadius > groundRadius) {
-          groundRadius = p.surfaceRadius;
-          onBouncyPad = p.isBouncy ? p : null;
-        }
-      }
-    }
+      if (arc > p.diskRadius) return;
 
-    return { groundRadius, sample, onBouncyPad };
+      if (p.box) {
+        _tmpDelta.copy(dir).sub(p.dir).multiplyScalar(PLANET_RADIUS);
+        const lx = _tmpDelta.dot(p.box.axisX);
+        const lz = _tmpDelta.dot(p.box.axisZ);
+        if (Math.abs(lx) > p.box.halfW || Math.abs(lz) > p.box.halfD) return;
+      }
+
+      const withinSnap =
+        currentRadius >= p.surfaceRadius - 0.85 &&
+        (radialVelocity <= 0.45 || currentRadius >= p.surfaceRadius - 0.18);
+      if (withinSnap && p.surfaceRadius > groundRadius) {
+        groundRadius = p.surfaceRadius;
+        onBouncyPad = p.isBouncy ? p : null;
+        onIce = Boolean(p.isIce);
+      }
+    };
+
+    for (const p of this.platforms) checkPlatform(p);
+    for (const p of this.dynamicPlatforms) checkPlatform(p);
+
+    return { groundRadius, sample, onBouncyPad, onIce };
   }
 
   /**
-   * Gently pushes grounded/low-altitude character out of major solid buildings.
+   * Solid 3-pass spherical collision against both oriented boxes (buildings, stalls, shrine, crates)
+   * and cylinders (trees, torii pillars, poles, rocks, props).
    */
-  resolveSolids(dir: THREE.Vector3, altitudeRadius: number): void {
-    for (const s of this.solids) {
-      if (altitudeRadius > s.topRadius) continue;
-      const arc = geodesicDistance(dir, s.dir, PLANET_RADIUS);
-      if (arc < s.arcRadius && arc > 1e-4) {
-        const pushOut = dir.clone().sub(s.dir.clone().multiplyScalar(dir.dot(s.dir)));
-        if (pushOut.lengthSq() > 1e-6) {
-          pushOut.normalize();
-          const targetAngle = s.arcRadius / PLANET_RADIUS;
+  resolveSolids(
+    dir: THREE.Vector3,
+    altitudeRadius: number,
+    entityRadius = PLAYER_COLLISION_RADIUS,
+  ): boolean {
+    let hitAny = false;
+    const headRadius = altitudeRadius + 1.7;
+
+    for (let pass = 0; pass < 3; pass++) {
+      for (const b of this.boxes) {
+        if (b.destructibleId && this.disabledDestructibles.has(b.destructibleId)) continue;
+        if (altitudeRadius >= b.topRadius - 0.24 || headRadius <= b.baseRadius + 0.05) continue;
+
+        const maxDist = Math.hypot(b.halfW, b.halfD) + entityRadius + 0.6;
+        if (geodesicDistance(dir, b.dir, PLANET_RADIUS) > maxDist) continue;
+
+        _tmpDelta.copy(dir).sub(b.dir).multiplyScalar(PLANET_RADIUS);
+        const lx = _tmpDelta.dot(b.axisX);
+        const lz = _tmpDelta.dot(b.axisZ);
+        const limX = b.halfW + entityRadius;
+        const limZ = b.halfD + entityRadius;
+
+        if (Math.abs(lx) < limX && Math.abs(lz) < limZ) {
+          hitAny = true;
+          const penX = limX - Math.abs(lx);
+          const penZ = limZ - Math.abs(lz);
+          if (penX < penZ) {
+            const sign = lx >= 0 ? 1 : -1;
+            _tmpPush.copy(b.axisX).multiplyScalar(sign * (penX + 0.008));
+          } else {
+            const sign = lz >= 0 ? 1 : -1;
+            _tmpPush.copy(b.axisZ).multiplyScalar(sign * (penZ + 0.008));
+          }
+          dir.addScaledVector(_tmpPush, 1 / PLANET_RADIUS).normalize();
+        }
+      }
+
+      for (const s of this.solids) {
+        if (s.destructibleId && this.disabledDestructibles.has(s.destructibleId)) continue;
+        if (altitudeRadius >= s.topRadius - 0.24 || headRadius <= s.baseRadius + 0.05) continue;
+
+        const minArc = s.arcRadius + entityRadius;
+        const arc = geodesicDistance(dir, s.dir, PLANET_RADIUS);
+        if (arc < minArc) {
+          hitAny = true;
+          _tmpPush.copy(dir).sub(s.dir.clone().multiplyScalar(dir.dot(s.dir)));
+          if (_tmpPush.lengthSq() < 1e-6) {
+            _tmpPush.set(1, 0, 0).cross(s.dir);
+            if (_tmpPush.lengthSq() < 1e-6) _tmpPush.set(0, 0, 1).cross(s.dir);
+          }
+          _tmpPush.normalize();
+          const targetAngle = (minArc + 0.006) / PLANET_RADIUS;
           dir
             .copy(s.dir)
             .multiplyScalar(Math.cos(targetAngle))
-            .addScaledVector(pushOut, Math.sin(targetAngle))
+            .addScaledVector(_tmpPush, Math.sin(targetAngle))
             .normalize();
         }
       }
     }
+
+    return hitAny;
   }
 
-  findNearestSitSpot(dir: THREE.Vector3, maxArc = 3.2): SitSpot | null {
+  findNearestSitSpot(dir: THREE.Vector3, currentRadius: number, maxArc = 3.8): SitSpot | null {
     let best: SitSpot | null = null;
     let bestDist = maxArc;
     for (const spot of this.sitSpots) {
+      if (Math.abs(spot.seatTopRadius - currentRadius) > 2.4) continue;
       const d = geodesicDistance(dir, spot.dir, PLANET_RADIUS);
       if (d < bestDist) {
         bestDist = d;
@@ -341,6 +499,16 @@ export class PlanetTerrain {
       pos.setXYZ(i, bx * scale, by * scale, bz * scale);
     }
     pos.needsUpdate = true;
+
+    // Gentle bobbing & rotation of tourist stamp markers
+    for (const spot of this.sitSpots) {
+      if (spot.markerGroup) {
+        spot.markerGroup.rotation.y += dt * 1.4;
+        if (spot.markerMesh) {
+          spot.markerMesh.position.y = Math.sin(this.time * 3.0) * 0.14;
+        }
+      }
+    }
 
     this.waterMaterial.color.set(waterSparked ? '#68d9de' : '#5ec4c8');
   }

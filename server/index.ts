@@ -37,9 +37,8 @@ interface Room {
   recentCasts: RecentCast[];
 }
 
-const MAX_LOTUS_PADS = 24;
-const COMBO_WINDOW_MS = 4500;
-const COMBO_COS_THRESHOLD = Math.cos(0.45);
+const COMBO_WINDOW_MS = 8000;
+const COMBO_COS_THRESHOLD = Math.cos(0.42);
 
 const rooms = new Map<string, Room>();
 
@@ -115,36 +114,32 @@ function detectCombo(
 ): ComboId | undefined {
   room.recentCasts = room.recentCasts.filter((c) => now - c.timestamp <= COMBO_WINDOW_MS);
 
-  // Environment-based solo or duo combo
-  if (currentPower === 'spark' && room.worldState.skyMode === 'neon-night') {
-    room.recentCasts.push({ power: currentPower, caster, dir, timestamp: now });
-    return 'hanabi-festival';
-  }
-  if (currentPower === 'gale' && room.worldState.skyMode === 'snowy-twilight') {
-    room.recentCasts.push({ power: currentPower, caster, dir, timestamp: now });
-    return 'aurora-flurry';
-  }
-
   for (const prev of room.recentCasts) {
-    if (dotDirs(prev.dir, dir) < COMBO_COS_THRESHOLD && prev.power !== 'skyshift') {
-      continue;
-    }
-    const pair = new Set([prev.power, currentPower]);
-    if (pair.has('bloom') && pair.has('gale')) {
+    if (dotDirs(prev.dir, dir) < COMBO_COS_THRESHOLD) continue;
+    const pair = new Set<PowerId>([prev.power, currentPower]);
+    if (pair.has('laser') && pair.has('aqua')) {
       room.recentCasts.push({ power: currentPower, caster, dir, timestamp: now });
-      return 'sakura-vortex';
+      return 'steam-burst';
     }
-    if (pair.has('bloom') && pair.has('spark')) {
+    if (pair.has('laser') && pair.has('volt')) {
       room.recentCasts.push({ power: currentPower, caster, dir, timestamp: now });
-      return 'spirit-lanterns';
+      return 'plasma-overload';
     }
-    if (pair.has('spark') && pair.has('skyshift')) {
+    if (pair.has('aqua') && pair.has('volt')) {
       room.recentCasts.push({ power: currentPower, caster, dir, timestamp: now });
-      return 'hanabi-festival';
+      return 'electro-surge';
     }
-    if (pair.has('gale') && pair.has('skyshift')) {
+    if (pair.has('aqua') && pair.has('frost')) {
       room.recentCasts.push({ power: currentPower, caster, dir, timestamp: now });
-      return 'aurora-flurry';
+      return 'deep-freeze';
+    }
+    if (pair.has('laser') && pair.has('frost')) {
+      room.recentCasts.push({ power: currentPower, caster, dir, timestamp: now });
+      return 'thermal-shatter';
+    }
+    if (pair.has('volt') && pair.has('frost')) {
+      room.recentCasts.push({ power: currentPower, caster, dir, timestamp: now });
+      return 'superconduct-nova';
     }
   }
 
@@ -154,26 +149,20 @@ function detectCombo(
 
 function applyWorldMutation(room: Room, event: PowerCastEvent): void {
   const ws = room.worldState;
-  if (event.power === 'bloom') {
-    if (event.targetIds) {
-      const set = new Set(ws.bloomedIds);
-      for (const id of event.targetIds) set.add(id);
-      ws.bloomedIds = Array.from(set);
-    }
-    if (event.lotusPad) {
-      ws.lotusPads.push(event.lotusPad);
-      if (ws.lotusPads.length > MAX_LOTUS_PADS) {
-        ws.lotusPads.splice(0, ws.lotusPads.length - MAX_LOTUS_PADS);
-      }
-    }
-  } else if (event.power === 'spark') {
-    if (event.targetIds) {
-      const set = new Set(ws.sparkedIds);
-      for (const id of event.targetIds) set.add(id);
-      ws.sparkedIds = Array.from(set);
-    }
-  } else if (event.power === 'skyshift' && event.nextSkyMode) {
-    ws.skyMode = event.nextSkyMode;
+  if (event.power === 'aqua' && event.targetIds) {
+    const set = new Set(ws.bloomedIds);
+    for (const id of event.targetIds) set.add(id);
+    ws.bloomedIds = Array.from(set);
+  }
+  if ((event.power === 'volt' || event.power === 'laser') && event.targetIds) {
+    const set = new Set(ws.sparkedIds);
+    for (const id of event.targetIds) set.add(id);
+    ws.sparkedIds = Array.from(set);
+  }
+  if (event.destroyedIds && event.destroyedIds.length > 0) {
+    const set = new Set(ws.destroyedIds);
+    for (const id of event.destroyedIds) set.add(id);
+    ws.destroyedIds = Array.from(set);
   }
 }
 
@@ -343,6 +332,14 @@ wss.on('connection', (ws) => {
         broadcastRoom(activeRoom, {
           type: 'power_cast',
           event: fullEvent,
+          worldState: activeRoom.worldState,
+        });
+        break;
+      }
+      case 'sky_change': {
+        activeRoom.worldState.skyMode = msg.skyMode;
+        broadcastRoom(activeRoom, {
+          type: 'world_sync',
           worldState: activeRoom.worldState,
         });
         break;

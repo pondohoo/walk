@@ -6,7 +6,9 @@ export type DistrictId =
   | 'sakura-canal'
   | 'fuji-onsen';
 
-export type PowerId = 'bloom' | 'gale' | 'spark' | 'skyshift';
+export type PowerId = 'laser' | 'aqua' | 'volt' | 'frost';
+
+export type ElementType = 'fire' | 'water' | 'volt' | 'frost';
 
 export type SkyMode =
   | 'golden-afternoon'
@@ -25,18 +27,11 @@ export interface OutfitState {
   pantsColor: string;
 }
 
-export interface LotusPadState {
-  id: string;
-  dir: [number, number, number];
-  altitude: number;
-  radius: number;
-}
-
 export interface WorldState {
   skyMode: SkyMode;
   bloomedIds: string[];
   sparkedIds: string[];
-  lotusPads: LotusPadState[];
+  destroyedIds: string[];
   resetEpoch: number;
 }
 
@@ -48,24 +43,28 @@ export interface PlayerSnapshot {
   speed: number;
   flying: boolean;
   sitting: boolean;
+  ridingTrain?: boolean;
   castingPower: PowerId | null;
   outfit: OutfitState;
 }
 
 export type ComboId =
-  | 'sakura-vortex'
-  | 'hanabi-festival'
-  | 'spirit-lanterns'
-  | 'aurora-flurry';
+  | 'steam-burst'
+  | 'plasma-overload'
+  | 'electro-surge'
+  | 'deep-freeze'
+  | 'thermal-shatter'
+  | 'superconduct-nova';
 
 export interface PowerCastEvent {
   power: PowerId;
   caster: CharacterId;
+  origin: [number, number, number];
+  target: [number, number, number];
   dir: [number, number, number];
   forward?: [number, number, number];
   targetIds?: string[];
-  lotusPad?: LotusPadState;
-  nextSkyMode?: SkyMode;
+  destroyedIds?: string[];
   combo?: ComboId;
   timestamp: number;
 }
@@ -93,6 +92,10 @@ export type ClientMessage =
   | {
       type: 'power_cast';
       event: Omit<PowerCastEvent, 'caster' | 'timestamp'>;
+    }
+  | {
+      type: 'sky_change';
+      skyMode: SkyMode;
     }
   | {
       type: 'emote';
@@ -168,7 +171,7 @@ export function createInitialWorldState(): WorldState {
     skyMode: 'golden-afternoon',
     bloomedIds: [],
     sparkedIds: [],
-    lotusPads: [],
+    destroyedIds: [],
     resetEpoch: 0,
   };
 }

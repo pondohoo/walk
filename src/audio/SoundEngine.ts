@@ -8,7 +8,7 @@ export class SoundEngine {
   private ambientGain: GainNode | null = null;
   private ambientFilter: BiquadFilterNode | null = null;
   private muted = false;
-  private chimeTimer = 3.5;
+  private chimeTimer = 4.5;
 
   constructor() {
     try {
@@ -54,7 +54,6 @@ export class SoundEngine {
       this.masterGain.gain.value = this.muted ? 0 : 0.35;
       this.masterGain.connect(this.ctx.destination);
 
-      // Gentle procedural breeze / rain ambient loop
       const bufferSize = this.ctx.sampleRate * 2;
       const noiseBuf = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
       const data = noiseBuf.getChannelData(0);
@@ -109,9 +108,9 @@ export class SoundEngine {
     if (!this.ctx || this.muted) return;
     this.chimeTimer -= dt;
     if (this.chimeTimer <= 0) {
-      this.chimeTimer = 5 + Math.random() * 6;
+      this.chimeTimer = 6 + Math.random() * 7;
       const hz = PENTATONIC_HZ[Math.floor(Math.random() * PENTATONIC_HZ.length)];
-      this.playTone(hz * 2, 0.55, 'sine', 0.035);
+      this.playTone(hz * 2, 0.5, 'sine', 0.03);
     }
   }
 
@@ -132,25 +131,68 @@ export class SoundEngine {
   }
 
   playPower(power: PowerId): void {
-    if (power === 'bloom') {
-      [0, 2, 4, 6].forEach((idx, i) => {
-        setTimeout(() => this.playTone(PENTATONIC_HZ[idx] * 1.5, 0.28, 'sine', 0.11), i * 55);
-      });
-    } else if (power === 'gale') {
-      this.playTone(260, 0.35, 'triangle', 0.12, 620);
-    } else if (power === 'spark') {
-      this.playTone(740, 0.14, 'square', 0.07, 1180);
-      setTimeout(() => this.playTone(180, 0.32, 'sawtooth', 0.08, 70), 140);
+    if (power === 'laser') {
+      // Punchy sci-fi solar laser zap + low boom!
+      this.playTone(980, 0.28, 'sawtooth', 0.13, 180);
+      this.playTone(140, 0.34, 'triangle', 0.14, 58);
+    } else if (power === 'aqua') {
+      // Surging hydro wave sweep
+      this.playTone(220, 0.26, 'sine', 0.13, 560);
+      setTimeout(() => this.playTone(480, 0.22, 'triangle', 0.1, 190), 80);
+    } else if (power === 'volt') {
+      // Crackling thunder strike
+      this.playTone(1320, 0.1, 'square', 0.09, 260);
+      setTimeout(() => this.playTone(190, 0.35, 'sawtooth', 0.12, 55), 70);
     } else {
-      this.playTone(293.66, 0.55, 'sine', 0.12, 440);
-      setTimeout(() => this.playTone(587.33, 0.55, 'sine', 0.09), 90);
+      // Crystalline cryo shatter
+      [1046.5, 1318.5, 1567.98].forEach((hz, i) => {
+        setTimeout(() => this.playTone(hz, 0.2, 'triangle', 0.1, hz * 0.72), i * 38);
+      });
+    }
+  }
+
+  playSmash(): void {
+    this.playTone(165, 0.16, 'sawtooth', 0.12, 62);
+    this.playTone(420, 0.1, 'square', 0.06, 130);
+  }
+
+  playMonsterHit(killed: boolean): void {
+    if (killed) {
+      this.playTone(440, 0.12, 'triangle', 0.13, 880);
+      setTimeout(() => this.playTone(659.25, 0.22, 'sine', 0.13, 1046.5), 75);
+    } else {
+      this.playTone(240, 0.12, 'square', 0.08, 120);
     }
   }
 
   playCombo(): void {
-    [523.25, 659.25, 783.99, 1046.5].forEach((hz, i) => {
-      setTimeout(() => this.playTone(hz, 0.38, 'sine', 0.12), i * 70);
+    [440, 587.33, 783.99, 1046.5, 1318.5].forEach((hz, i) => {
+      setTimeout(() => this.playTone(hz, 0.32, 'triangle', 0.13), i * 55);
     });
+  }
+
+  playCollect(): void {
+    [523.25, 659.25, 783.99, 1046.5].forEach((hz, i) => {
+      setTimeout(() => this.playTone(hz, 0.22, 'sine', 0.12), i * 65);
+    });
+  }
+
+  playAchievement(): void {
+    [587.33, 739.99, 880, 1174.66].forEach((hz, i) => {
+      setTimeout(() => this.playTone(hz, 0.36, 'triangle', 0.14), i * 80);
+    });
+  }
+
+  playTrainChime(): void {
+    // Classic Japanese JR station departure chime motif!
+    [523.25, 659.25, 783.99, 659.25, 1046.5].forEach((hz, i) => {
+      setTimeout(() => this.playTone(hz, 0.24, 'sine', 0.11), i * 110);
+    });
+  }
+
+  playRingChime(index: number): void {
+    const hz = PENTATONIC_HZ[index % PENTATONIC_HZ.length] * 1.5;
+    this.playTone(hz, 0.22, 'sine', 0.13, hz * 1.25);
   }
 
   private playTone(
@@ -166,10 +208,10 @@ export class SoundEngine {
     const gain = this.ctx.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, now);
-    if (endFreq) osc.frequency.exponentialRampToValueAtTime(endFreq, now + duration);
+    if (endFreq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
 
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(volume, now + 0.02);
+    gain.gain.linearRampToValueAtTime(volume, now + 0.018);
     gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
 
     osc.connect(gain);

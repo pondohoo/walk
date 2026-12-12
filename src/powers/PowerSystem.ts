@@ -4,25 +4,20 @@ import type { SoundEngine } from '../audio/SoundEngine.ts';
 import type { PlayerController } from '../character/PlayerController.ts';
 import type { WorldReactivity } from '../world/WorldReactivity.ts';
 
-interface LocalCastRecord {
-  power: PowerId;
-  dir: THREE.Vector3;
-  time: number;
-}
-
-const COMBO_LABELS: Record<ComboId, string> = {
-  'sakura-vortex': 'Combo! Sakura Petal Vortex 🌸🌀',
-  'hanabi-festival': 'Combo! Grand Hanabi Festival 🎆✨',
-  'spirit-lanterns': 'Combo! Spirit Lantern Rise 🏮🌸',
-  'aurora-flurry': 'Combo! Polar Aurora Flurry 🌌❄️',
+export const COMBO_LABELS: Record<ComboId, string> = {
+  'steam-burst': '💨 STEAM DETONATION! (Fire + Water)',
+  'plasma-overload': '💥 PLASMA OVERLOAD! (Fire + Volt)',
+  'electro-surge': '⚡ ELECTRO-SURGE CHAIN! (Water + Volt)',
+  'deep-freeze': '🧊 DEEP FREEZE! (Water + Frost)',
+  'thermal-shatter': '🌋 THERMAL SHATTER! (Fire + Frost · 2.5× CRIT)',
+  'superconduct-nova': '🌌 SUPERCONDUCT NOVA! (Volt + Frost)',
 };
 
 export class PowerSystem {
-  activePower: PowerId = 'bloom';
+  activePower: PowerId = 'laser';
 
   private readonly reactivity: WorldReactivity;
   private readonly audio: SoundEngine;
-  private readonly recentCasts: LocalCastRecord[] = [];
   private lastCastAt = 0;
 
   onComboTriggered?: (label: string) => void;
@@ -31,6 +26,11 @@ export class PowerSystem {
   constructor(reactivity: WorldReactivity, audio: SoundEngine) {
     this.reactivity = reactivity;
     this.audio = audio;
+
+    this.reactivity.onReactionTriggered = (combo) => {
+      this.onComboTriggered?.(COMBO_LABELS[combo]);
+      this.audio.playCombo();
+    };
   }
 
   setActivePower(power: PowerId): void {
@@ -38,82 +38,47 @@ export class PowerSystem {
     this.onActivePowerChanged?.(power);
   }
 
-  cast(player: PlayerController): Omit<PowerCastEvent, 'caster' | 'timestamp'> | null {
+  cast(
+    player: PlayerController,
+    aimTargetWorld: THREE.Vector3,
+  ): Omit<PowerCastEvent, 'caster' | 'timestamp'> | null {
     const now = performance.now();
-    if (now - this.lastCastAt < 260) return null;
+    if (now - this.lastCastAt < 230) return null;
     this.lastCastAt = now;
 
-    player.castingTimer = 0.38;
+    player.castingTimer = 0.36;
+
+    // Fire straight from the character's hands/chest toward the aimed target!
+    const originWorld = player
+      .getWorldPosition()
+      .addScaledVector(player.up, 1.32)
+      .addScaledVector(player.forward, 0.42);
+
+    // Gently face the character toward the shot direction when not seated/riding
+    if (!player.sitting && !player.ridingTrain) {
+      const toShot = aimTargetWorld.clone().sub(originWorld);
+      toShot.addScaledVector(player.up, -toShot.dot(player.up));
+      if (toShot.lengthSq() > 1e-4) {
+        player.forward.copy(toShot.normalize());
+      }
+    }
+
     const payload = this.reactivity.applyLocalCast(
       this.activePower,
-      player.up,
-      player.radius,
+      originWorld,
+      aimTargetWorld,
       player.forward,
     );
 
     this.audio.playPower(this.activePower);
-
-    // Local combo detection (also echoed/confirmed when partner casts via server)
-    const combo = this.detectLocalCombo(this.activePower, player.up, now);
-    if (combo) {
-      payload.combo = combo;
-      this.reactivity.triggerCombo(combo, player.up);
-      this.onComboTriggered?.(COMBO_LABELS[combo]);
-      this.audio.playCombo();
-    }
-
     return payload;
   }
 
   recordPartnerCast(event: PowerCastEvent): void {
-    const dir = new THREE.Vector3(...event.dir).normalize();
-    this.recentCasts.push({ power: event.power, dir, time: performance.now() });
     this.audio.playPower(event.power);
     if (event.combo) {
       this.onComboTriggered?.(COMBO_LABELS[event.combo]);
       this.audio.playCombo();
     }
-  }
-
-  private detectLocalCombo(power: PowerId, dir: THREE.Vector3, now: number): ComboId | undefined {
-    const cutoff = now - 4500;
-    while (this.recentCasts.length > 0 && this.recentCasts[0].time < cutoff) {
-      this.recentCasts.shift();
-    }
-
-    const skyMode = this.reactivity.getSummaryCounts().skyMode;
-    if (power === 'spark' && skyMode === 'neon-night') {
-      this.recentCasts.push({ power, dir: dir.clone(), time: now });
-      return 'hanabi-festival';
-    }
-    if (power === 'gale' && skyMode === 'snowy-twilight') {
-      this.recentCasts.push({ power, dir: dir.clone(), time: now });
-      return 'aurora-flurry';
-    }
-
-    const cosThresh = Math.cos(0.45);
-    for (const prev of this.recentCasts) {
-      if (prev.dir.dot(dir) < cosThresh && prev.power !== 'skyshift') continue;
-      const pair = new Set([prev.power, power]);
-      if (pair.has('bloom') && pair.has('gale')) {
-        this.recentCasts.push({ power, dir: dir.clone(), time: now });
-        return 'sakura-vortex';
-      }
-      if (pair.has('bloom') && pair.has('spark')) {
-        this.recentCasts.push({ power, dir: dir.clone(), time: now });
-        return 'spirit-lanterns';
-      }
-      if (pair.has('spark') && pair.has('skyshift')) {
-        this.recentCasts.push({ power, dir: dir.clone(), time: now });
-        return 'hanabi-festival';
-      }
-      if (pair.has('gale') && pair.has('skyshift')) {
-        this.recentCasts.push({ power, dir: dir.clone(), time: now });
-        return 'aurora-flurry';
-      }
-    }
-
-    this.recentCasts.push({ power, dir: dir.clone(), time: now });
-    return undefined;
   }
 }
