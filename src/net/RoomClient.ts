@@ -69,8 +69,12 @@ export class RoomClient {
     nextUrl.searchParams.set('room', this.roomCode);
     window.history.replaceState({}, '', nextUrl.toString());
 
+    const params = new URLSearchParams(window.location.search);
+    const wsOverride =
+      params.get('ws') ||
+      (import.meta as unknown as { env?: { VITE_WS_URL?: string } }).env?.VITE_WS_URL;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws`;
+    const wsUrl = wsOverride || `${proto}//${window.location.host}/ws`;
 
     try {
       const ws = new WebSocket(wsUrl);
