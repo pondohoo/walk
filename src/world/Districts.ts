@@ -1,12 +1,17 @@
 import * as THREE from 'three';
+import type { DistrictId } from '../../shared/protocol.ts';
 import {
   PLANET_RADIUS,
   alignObjectOnPlanet,
-  buildSurfaceBasis,
   latLonToDir,
 } from '../math/SphereMath.ts';
 import { createToonMaterial, createUnlitMaterial } from '../rendering/ToonMaterial.ts';
-import { PlanetTerrain, WATER_RADIUS, sampleTerrain } from './PlanetTerrain.ts';
+import {
+  PlanetTerrain,
+  WATER_RADIUS,
+  getPlanetTangentAxes,
+  sampleTerrain,
+} from './PlanetTerrain.ts';
 
 export interface TreeTarget {
   id: string;
@@ -58,16 +63,29 @@ export interface BambooTarget {
   phase: number;
 }
 
+export interface DestructibleTarget {
+  id: string;
+  label: string;
+  kind: 'crate' | 'barrel' | 'vending' | 'lantern' | 'barrier' | 'bamboo';
+  dir: THREE.Vector3;
+  worldPos: THREE.Vector3;
+  group: THREE.Group;
+  hitRadius: number;
+  debrisColors: string[];
+  destroyed: boolean;
+  respawnTimer: number;
+  revealTreasureId?: string;
+}
+
 export interface ReactiveRegistry {
   trees: TreeTarget[];
   lanterns: LanternTarget[];
   neons: NeonTarget[];
   windTargets: WindTarget[];
   bamboos: BambooTarget[];
+  destructibles: DestructibleTarget[];
   onsenSteam: THREE.Group[];
   koiFish: { pivot: THREE.Group; baseYaw: number; phase: number; radiusOffset: number }[];
-  trainPivot: THREE.Group;
-  trainHeadlightMat: THREE.MeshBasicMaterial;
   shrineBellRope: THREE.Group;
   grassInstanced: THREE.InstancedMesh;
   grassDirs: THREE.Vector3[];
@@ -121,15 +139,11 @@ function makeGuestbookTexture(): THREE.CanvasTexture {
   canvas.height = 384;
   const ctx = canvas.getContext('2d')!;
 
-  // Warm cream guestbook pages inspired by road/IMG_0005.jpeg
   ctx.fillStyle = '#f6f0df';
   ctx.fillRect(0, 0, 512, 384);
-
-  // Center spine
   ctx.fillStyle = '#d3c8ad';
   ctx.fillRect(253, 0, 6, 384);
 
-  // Page ruled lines
   ctx.strokeStyle = '#c8bea7';
   ctx.lineWidth = 2;
   for (let y = 74; y < 350; y += 28) {
@@ -148,12 +162,10 @@ function makeGuestbookTexture(): THREE.CanvasTexture {
   ctx.fillText('From: Brazil & China', 28, 96);
   ctx.fillText('Tiny Japan Lounge ♥', 28, 152);
 
-  // Box + minimal doodle echoing IMG_0005.jpeg!
   ctx.strokeStyle = '#242b33';
   ctx.lineWidth = 3;
   ctx.strokeRect(284, 52, 198, 130);
 
-  // Menthy doodle (pigtails/long hair + calm smile)
   ctx.beginPath();
   ctx.arc(342, 108, 22, 0, Math.PI * 2);
   ctx.moveTo(320, 102);
@@ -168,7 +180,6 @@ function makeGuestbookTexture(): THREE.CanvasTexture {
   ctx.lineTo(347, 117);
   ctx.stroke();
 
-  // Theo doodle (curly puff top + grin)
   ctx.beginPath();
   ctx.arc(424, 112, 22, 0, Math.PI * 2);
   for (let c = 0; c < 6; c++) {
@@ -227,7 +238,6 @@ function createTreeGroup(
     canopyGroup.add(puff);
   });
 
-  // Extra sakura blossom puffs that pop open on Bloom
   const sakuraAccentGroup = new THREE.Group();
   const sakuraMat1 = createToonMaterial('#f7b5cc');
   const sakuraMat2 = createToonMaterial('#ffd7e5');
@@ -318,38 +328,80 @@ function createToriiGate(scale = 1): THREE.Group {
   const redMat = createToonMaterial('#dc4b3e');
   const darkMat = createToonMaterial('#23292f');
 
-  const pillarGeo = new THREE.CylinderGeometry(0.16, 0.19, 3.0, 8);
+  const pillarGeo = new THREE.CylinderGeometry(0.16, 0.19, 3.2, 8);
   const pL = new THREE.Mesh(pillarGeo, redMat);
-  pL.position.set(-1.15, 1.5, 0);
+  pL.position.set(-1.25, 1.6, 0);
   pL.castShadow = true;
   const pR = new THREE.Mesh(pillarGeo, redMat);
-  pR.position.set(1.15, 1.5, 0);
+  pR.position.set(1.25, 1.6, 0);
   pR.castShadow = true;
 
   const baseGeo = new THREE.CylinderGeometry(0.22, 0.24, 0.42, 8);
   const bL = new THREE.Mesh(baseGeo, darkMat);
-  bL.position.set(-1.15, 0.21, 0);
+  bL.position.set(-1.25, 0.21, 0);
   const bR = new THREE.Mesh(baseGeo, darkMat);
-  bR.position.set(1.15, 0.21, 0);
+  bR.position.set(1.25, 0.21, 0);
 
-  const nuki = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.22, 0.2), redMat);
-  nuki.position.set(0, 2.38, 0);
+  const nuki = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.22, 0.2), redMat);
+  nuki.position.set(0, 2.52, 0);
   nuki.castShadow = true;
 
-  const kasagi = new THREE.Mesh(new THREE.BoxGeometry(3.45, 0.26, 0.34), redMat);
-  kasagi.position.set(0, 2.95, 0);
+  const kasagi = new THREE.Mesh(new THREE.BoxGeometry(3.65, 0.26, 0.34), redMat);
+  kasagi.position.set(0, 3.12, 0);
   kasagi.castShadow = true;
 
-  const cap = new THREE.Mesh(new THREE.BoxGeometry(3.62, 0.14, 0.38), darkMat);
-  cap.position.set(0, 3.12, 0);
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(3.82, 0.14, 0.38), darkMat);
+  cap.position.set(0, 3.3, 0);
   cap.castShadow = true;
 
   const tablet = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.48, 0.14), darkMat);
-  tablet.position.set(0, 2.66, 0.08);
+  tablet.position.set(0, 2.82, 0.08);
 
   g.add(pL, pR, bL, bR, nuki, kasagi, cap, tablet);
   g.scale.setScalar(scale);
   return g;
+}
+
+function createBenchMesh(clothColor?: string): THREE.Group {
+  const g = new THREE.Group();
+  const wood = createToonMaterial('#9e6f4e');
+  const darkWood = createToonMaterial('#5c453a');
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.12, 0.62), wood);
+  seat.position.y = 0.48;
+  seat.castShadow = true;
+  seat.receiveShadow = true;
+  g.add(seat);
+
+  if (clothColor) {
+    const cloth = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.04, 0.56), createToonMaterial(clothColor));
+    cloth.position.y = 0.55;
+    g.add(cloth);
+  }
+
+  for (const lx of [-0.66, 0.66]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.48, 0.5), darkWood);
+    leg.position.set(lx, 0.24, 0);
+    leg.castShadow = true;
+    g.add(leg);
+  }
+  const back = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.36, 0.08), wood);
+  back.position.set(0, 0.78, -0.28);
+  back.rotation.x = -0.14;
+  back.castShadow = true;
+  g.add(back);
+  return g;
+}
+
+function createStampMarker(): { group: THREE.Group; mesh: THREE.Mesh } {
+  const group = new THREE.Group();
+  const mat = createToonMaterial('#f5c94c', {
+    emissive: '#f5b832',
+    emissiveIntensity: 0.45,
+  });
+  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), mat);
+  gem.scale.set(1, 1.25, 1);
+  group.add(gem);
+  return { group, mesh: gem };
 }
 
 export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): ReactiveRegistry {
@@ -362,10 +414,9 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     neons: [],
     windTargets: [],
     bamboos: [],
+    destructibles: [],
     onsenSteam: [],
     koiFish: [],
-    trainPivot: new THREE.Group(),
-    trainHeadlightMat: createUnlitMaterial('#ffe79c'),
     shrineBellRope: new THREE.Group(),
     grassInstanced: null as unknown as THREE.InstancedMesh,
     grassDirs: [],
@@ -380,31 +431,38 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     lonDeg: number,
     yawRad = 0,
     radiusOffset = 0,
-  ): THREE.Vector3 => {
+  ): { dir: THREE.Vector3; baseRadius: number } => {
     const dir = latLonToDir(latDeg, lonDeg);
     const sample = sampleTerrain(dir);
     alignObjectOnPlanet(obj, dir, sample.radius + radiusOffset, yawRad);
     worldRoot.add(obj);
-    return dir;
+    return { dir, baseRadius: sample.radius + radiusOffset };
+  };
+
+  const registerTouristSpot = (cfg: {
+    id: string;
+    label: string;
+    district: DistrictId;
+    blurb: string;
+    dir: THREE.Vector3;
+    seatTopRadius: number;
+    yawDir: THREE.Vector3;
+    isGroundMat?: boolean;
+  }): void => {
+    const { group: markerGroup, mesh: markerMesh } = createStampMarker();
+    alignObjectOnPlanet(markerGroup, cfg.dir, cfg.seatTopRadius + 1.45, 0);
+    worldRoot.add(markerGroup);
+    terrain.sitSpots.push({
+      ...cfg,
+      markerGroup,
+      markerMesh,
+    });
   };
 
   // =========================================================================
   // 1. NEON YOKOCHO (+Z, lon -28..+28, lat -8..+22)
   // =========================================================================
-  const shopSpecs: {
-    lat: number;
-    lon: number;
-    yaw: number;
-    w: number;
-    h: number;
-    d: number;
-    wallCol: string;
-    roofCol: string;
-    signText: string;
-    signSub: string;
-    signColor: string;
-    signAccent: string;
-  }[] = [
+  const shopSpecs = [
     {
       lat: 12,
       lon: -14,
@@ -508,13 +566,11 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     body.castShadow = true;
     body.receiveShadow = true;
 
-    const roof = new THREE.Mesh(
-      new THREE.ConeGeometry(Math.max(s.w, s.d) * 0.78, 1.35, 4),
-      roofMat,
-    );
-    roof.rotation.y = Math.PI * 0.25;
-    roof.position.y = s.h + 0.65;
-    roof.castShadow = true;
+    // Flat terrace rim + cozy sloped awning/rooftop cap so players can land & chill on roofs!
+    const roofDeck = new THREE.Mesh(new THREE.BoxGeometry(s.w + 0.3, 0.26, s.d + 0.3), roofMat);
+    roofDeck.position.y = s.h + 0.13;
+    roofDeck.castShadow = true;
+    roofDeck.receiveShadow = true;
 
     const awning = new THREE.Mesh(new THREE.BoxGeometry(s.w * 0.85, 0.18, 0.85), awningStripeMat);
     awning.position.set(0, 1.55, s.d * 0.5 + 0.38);
@@ -524,11 +580,9 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     const win1 = new THREE.Mesh(new THREE.BoxGeometry(s.w * 0.58, 0.72, 0.12), windowOffMat);
     win1.position.set(0, s.h * 0.68, s.d * 0.5 + 0.04);
 
-    // AC outdoor unit detail (very Messenger!)
     const ac = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.42, 0.28), createToonMaterial('#d9d7cc'));
     ac.position.set(s.w * 0.5 + 0.12, s.h * 0.55, 0);
 
-    // Painted vertical Japanese neon sign
     const signTex = makePaintedSignTexture(s.signColor, s.signText, s.signSub, s.signAccent);
     const signMat = createToonMaterial('#ffffff', {
       map: signTex,
@@ -539,7 +593,6 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     signBoard.position.set(s.w * 0.5 + 0.42, s.h * 0.72, s.d * 0.25);
     signBoard.castShadow = true;
 
-    // Hanging chochin lanterns by doorway
     const lanternDir = latLonToDir(s.lat, s.lon);
     const { group: lanGroup, target: lanTarget } = createPaperLantern(
       `lantern-shop-${idx}`,
@@ -549,8 +602,15 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     lanGroup.position.set(-s.w * 0.34, 1.55, s.d * 0.5 + 0.48);
     registry.lanterns.push(lanTarget);
 
-    bldg.add(body, roof, awning, win1, ac, signBoard, lanGroup);
-    const placedDir = placeAtLatLon(bldg, s.lat, s.lon, s.yaw);
+    // Put a scenic skyline bench on top of the Ramen shop roof!
+    if (idx === 0) {
+      const roofBench = createBenchMesh('#e8b745');
+      roofBench.position.set(0, s.h + 0.26, 0);
+      bldg.add(roofBench);
+    }
+
+    bldg.add(body, roofDeck, awning, win1, ac, signBoard, lanGroup);
+    const { dir: placedDir, baseRadius } = placeAtLatLon(bldg, s.lat, s.lon, s.yaw);
 
     registry.neons.push({
       id: `neon-shop-${idx}`,
@@ -562,14 +622,31 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
       group: bldg,
     });
 
-    terrain.solids.push({
-      dir: placedDir,
-      arcRadius: Math.max(s.w, s.d) * 0.48,
-      topRadius: sampleTerrain(placedDir).radius + s.h + 1.0,
-    });
+    // Exact aligned solid box collider + walkable rooftop platform!
+    terrain.addBoxSolid(placedDir, s.yaw, s.w, s.d, baseRadius, s.h + 0.24);
+    terrain.addBoxPlatform(
+      `roof-shop-${idx}`,
+      placedDir,
+      s.yaw,
+      s.w + 0.3,
+      s.d + 0.3,
+      baseRadius + s.h + 0.26,
+    );
+
+    if (idx === 0) {
+      registerTouristSpot({
+        id: 'spot-rooftop-overlook',
+        label: 'Ramen Rooftop Skyline',
+        district: 'neon-yokocho',
+        blurb: 'Flew up to the rooftop bench overlooking Neon Yokocho.',
+        dir: placedDir,
+        seatTopRadius: baseRadius + s.h + 0.26 + 0.55,
+        yawDir: latLonToDir(12, 14),
+      });
+    }
   });
 
-  // Cozy Ramen Yatai Stall right near plaza edge
+  // Cozy Ramen Yatai Stall with solid cart collider + Tourist Spot Stool
   {
     const yatai = new THREE.Group();
     const cart = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.05, 1.35), woodWarm);
@@ -594,7 +671,7 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     }
     const stoolMat = createToonMaterial('#cf7948');
     [-0.7, 0.0, 0.7].forEach((sx) => {
-      const stool = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.48, 8), stoolMat);
+      const stool = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.48, 8), stoolMat);
       stool.position.set(sx, 0.24, 1.05);
       yatai.add(stool);
     });
@@ -603,19 +680,43 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     yl.position.set(-1.3, 2.0, 0.78);
     registry.lanterns.push(ylTarget);
     yatai.add(cart, roof, p1, p2, p3, p4, yl);
-    placeAtLatLon(yatai, 4, -7.5, 0.7);
-    terrain.sitSpots.push({
-      id: 'sit-ramen',
-      label: 'Ramen Yatai',
-      dir: latLonToDir(2.6, -6.5),
-      radius: sampleTerrain(latLonToDir(2.6, -6.5)).radius + 0.35,
-      yawDir: latLonToDir(4, -7.5),
+    const { dir: yDir, baseRadius: yBase } = placeAtLatLon(yatai, 4, -7.5, 0.7);
+    terrain.addBoxSolid(yDir, 0.7, 2.55, 1.4, yBase, 2.45);
+    terrain.addBoxPlatform('yatai-roof', yDir, 0.7, 2.85, 1.7, yBase + 2.47);
+
+    // Exact center stool world position
+    const { axisZ } = getPlanetTangentAxes(yDir, 0.7);
+    const stoolDir = yDir.clone().addScaledVector(axisZ, 1.05 / PLANET_RADIUS).normalize();
+    registerTouristSpot({
+      id: 'spot-ramen',
+      label: 'Ramen Yatai Counter',
+      district: 'neon-yokocho',
+      blurb: 'Slurped midnight tonkotsu noodles at Master Kenji’s cart.',
+      dir: stoolDir,
+      seatTopRadius: sampleTerrain(stoolDir).radius + 0.48,
+      yawDir: yDir,
     });
   }
 
-  // Japanese Vending Machines (Spark-reactive!)
+  // Arcade Alley Bench (Tourist Spot #2)
+  {
+    const bench = createBenchMesh('#5fa8d3');
+    const { dir: bDir, baseRadius: bBase } = placeAtLatLon(bench, 7.5, 7.6, -1.4);
+    terrain.addBoxSolid(bDir, -1.4, 1.7, 0.65, bBase, 0.7);
+    registerTouristSpot({
+      id: 'spot-arcade-bench',
+      label: 'Arcade Alley Bench',
+      district: 'neon-yokocho',
+      blurb: 'Watched the glowing neon street life in Yokocho.',
+      dir: bDir,
+      seatTopRadius: bBase + 0.55,
+      yawDir: latLonToDir(7.5, 0),
+    });
+  }
+
+  // Destructible Japanese Vending Machines (solid until smashed!)
   const vendingConfigs = [
-    { lat: 5.5, lon: 7.8, yaw: -0.6, color: '#e0584d' },
+    { lat: 5.5, lon: 7.8, yaw: -0.6, color: '#e0584d', treasure: 'treasure-gachapon' },
     { lat: -1.5, lon: 8.4, yaw: -1.1, color: '#70beb8' },
     { lat: 16.5, lon: -6.8, yaw: 0.7, color: '#f0e7cf' },
   ];
@@ -637,7 +738,10 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     slot.position.set(0, 0.35, 0.34);
 
     vm.add(shell, glass, slot);
-    const placedDir = placeAtLatLon(vm, vc.lat, vc.lon, vc.yaw);
+    const { dir: placedDir, baseRadius } = placeAtLatLon(vm, vc.lat, vc.lon, vc.yaw);
+    const destId = `dest-vending-${idx}`;
+    terrain.addBoxSolid(placedDir, vc.yaw, 0.96, 0.72, baseRadius, 1.88, destId);
+
     registry.neons.push({
       id: `vending-${idx}`,
       dir: placedDir,
@@ -647,9 +751,23 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
       kind: 'vending',
       group: vm,
     });
+
+    registry.destructibles.push({
+      id: destId,
+      label: 'Vending Machine',
+      kind: 'vending',
+      dir: placedDir,
+      worldPos: placedDir.clone().multiplyScalar(baseRadius + 0.95),
+      group: vm,
+      hitRadius: 1.2,
+      debrisColors: [vc.color, '#9feaf2', '#ff758f', '#ffe066', '#66e0a3'],
+      destroyed: false,
+      respawnTimer: 0,
+      revealTreasureId: vc.treasure,
+    });
   });
 
-  // Messenger-style Roadside Guardrails & Utility Poles + Power Wires
+  // Destructible Roadside Guardrails
   const guardrailMat = createToonMaterial('#ece7d8');
   const guardrailCoords: [number, number, number][] = [
     [-7.5, -5.5, 0],
@@ -659,7 +777,7 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     [0.5, 22, 1.5],
     [0.5, -22, 1.5],
   ];
-  guardrailCoords.forEach(([lat, lon, yaw]) => {
+  guardrailCoords.forEach(([lat, lon, yaw], idx) => {
     const rail = new THREE.Group();
     const bar = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.22, 0.14), guardrailMat);
     bar.position.y = 0.65;
@@ -669,9 +787,24 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     const p2 = p1.clone();
     p2.position.set(1.2, 0.42, -0.05);
     rail.add(bar, p1, p2);
-    placeAtLatLon(rail, lat, lon, yaw);
+    const { dir, baseRadius } = placeAtLatLon(rail, lat, lon, yaw);
+    const destId = `dest-rail-${idx}`;
+    terrain.addBoxSolid(dir, yaw, 3.2, 0.26, baseRadius, 0.86, destId);
+    registry.destructibles.push({
+      id: destId,
+      label: 'Roadside Guardrail',
+      kind: 'barrier',
+      dir,
+      worldPos: dir.clone().multiplyScalar(baseRadius + 0.5),
+      group: rail,
+      hitRadius: 1.6,
+      debrisColors: ['#ece7d8', '#b8b2a2'],
+      destroyed: false,
+      respawnTimer: 0,
+    });
   });
 
+  // Utility Poles + Power Wires (solid poles!)
   const poleTips: THREE.Vector3[] = [];
   const poleCoords: [number, number][] = [
     [-8, -10],
@@ -682,15 +815,15 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
   ];
   poleCoords.forEach(([lat, lon]) => {
     const pole = new THREE.Group();
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 4.8, 6), poleMat);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 4.8, 6), poleMat);
     mast.position.y = 2.4;
     mast.castShadow = true;
     const bar = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 0.08), poleMat);
     bar.position.y = 4.45;
     pole.add(mast, bar);
-    const dir = placeAtLatLon(pole, lat, lon, 0);
-    const r = sampleTerrain(dir).radius;
-    poleTips.push(dir.clone().multiplyScalar(r + 4.45));
+    const { dir, baseRadius } = placeAtLatLon(pole, lat, lon, 0);
+    terrain.solids.push({ dir, arcRadius: 0.22, baseRadius, topRadius: baseRadius + 4.8 });
+    poleTips.push(dir.clone().multiplyScalar(baseRadius + 4.45));
   });
   for (let i = 0; i < poleTips.length - 1; i++) {
     const a = poleTips[i];
@@ -704,12 +837,12 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     worldRoot.add(line);
   }
 
-  // Standalone Paper Lantern String along Yokocho center
+  // Destructible Paper Lantern Stands along Yokocho center
   for (let i = 0; i < 6; i++) {
     const lat = -2 + i * 4.2;
     const lon = i % 2 === 0 ? -4.2 : 4.2;
     const stand = new THREE.Group();
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 2.7, 6), poleMat);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.7, 6), poleMat);
     post.position.y = 1.35;
     const arm = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.06, 0.06), poleMat);
     arm.position.set(lon < 0 ? 0.25 : -0.25, 2.65, 0);
@@ -717,21 +850,64 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     const { group: lg, target } = createPaperLantern(`lantern-st-${i}`, dir, i % 2 === 0);
     lg.position.set(lon < 0 ? 0.5 : -0.5, 2.38, 0);
     stand.add(post, arm, lg);
-    placeAtLatLon(stand, lat, lon, 0);
+    const { baseRadius } = placeAtLatLon(stand, lat, lon, 0);
     registry.lanterns.push(target);
+
+    const destId = `dest-lantern-stand-${i}`;
+    terrain.solids.push({ dir, arcRadius: 0.24, baseRadius, topRadius: baseRadius + 2.7, destructibleId: destId });
+    registry.destructibles.push({
+      id: destId,
+      label: 'Lantern Stand',
+      kind: 'lantern',
+      dir,
+      worldPos: dir.clone().multiplyScalar(baseRadius + 1.4),
+      group: stand,
+      hitRadius: 1.0,
+      debrisColors: [i % 2 === 0 ? '#df5648' : '#f5e4b2', '#495661', '#ffe38c'],
+      destroyed: false,
+      respawnTimer: 0,
+    });
   }
 
   // =========================================================================
   // 2. TORII SHRINE & BAMBOO MOUNTAIN (+X, lon +58..+126)
   // =========================================================================
-  // Winding 9-gate Torii path ascending to shrine
   for (let i = 0; i < 9; i++) {
     const t = i / 8;
     const lat = -2 + t * 11;
     const lon = 54 + t * 34;
-    const gate = createToriiGate(0.88);
-    // Orient gate facing along path toward +X/+Y
-    placeAtLatLon(gate, lat, lon, Math.PI * 0.45);
+    const yaw = Math.PI * 0.45;
+    const scale = 0.88;
+    const gate = createToriiGate(scale);
+    const { dir, baseRadius } = placeAtLatLon(gate, lat, lon, yaw);
+    // Solid colliders on the two pillars ONLY so players walk cleanly THROUGH the archway!
+    const { axisX } = getPlanetTangentAxes(dir, yaw);
+    const pillarOff = 1.25 * scale;
+    for (const side of [-1, 1]) {
+      const pDir = dir.clone().addScaledVector(axisX, (side * pillarOff) / PLANET_RADIUS).normalize();
+      terrain.solids.push({
+        dir: pDir,
+        arcRadius: 0.24,
+        baseRadius,
+        topRadius: baseRadius + 3.1 * scale,
+      });
+    }
+  }
+
+  // Torii Approach Bench (Tourist Spot #4)
+  {
+    const bench = createBenchMesh('#dc4b3e');
+    const { dir: bDir, baseRadius: bBase } = placeAtLatLon(bench, 3.0, 62.0, -0.35);
+    terrain.addBoxSolid(bDir, -0.35, 1.7, 0.65, bBase, 0.7);
+    registerTouristSpot({
+      id: 'spot-torii-bench',
+      label: 'Torii Path Tea Bench',
+      district: 'torii-shrine',
+      blurb: 'Rested beside the vermilion gates winding up the shrine mountain.',
+      dir: bDir,
+      seatTopRadius: bBase + 0.55,
+      yawDir: latLonToDir(6, 75),
+    });
   }
 
   // Hilltop Shinto Shrine at lat 10, lon 94
@@ -766,7 +942,6 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     roof.position.y = 3.45;
     roof.castShadow = true;
 
-    // Hanging Bell + Rope (suzu)
     const ropePivot = new THREE.Group();
     ropePivot.position.set(0, 2.55, 1.55);
     const bell = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), createToonMaterial('#ebb949'));
@@ -776,7 +951,6 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     ropePivot.add(bell, rope);
     registry.shrineBellRope = ropePivot;
 
-    // Two geometric Kitsune fox statues with red bibs!
     [-1.4, 1.4].forEach((fx) => {
       const fox = new THREE.Group();
       const body = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.85, 5), createToonMaterial('#dcd7ca'));
@@ -793,28 +967,29 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     });
 
     shrine.add(baseStone, hall, roof, ropePivot);
-    const shrineDir = placeAtLatLon(shrine, 10, 94, -Math.PI * 0.5);
+    const { dir: shrineDir, baseRadius: shrineBase } = placeAtLatLon(shrine, 10, 94, -Math.PI * 0.5);
     terrain.platforms.push({
       id: 'shrine-terrace',
       dir: shrineDir,
-      surfaceRadius: sampleTerrain(shrineDir).radius + 0.55,
+      surfaceRadius: shrineBase + 0.55,
       diskRadius: 3.9,
     });
-    terrain.solids.push({
-      dir: shrineDir,
-      arcRadius: 1.9,
-      topRadius: sampleTerrain(shrineDir).radius + 4.4,
-    });
-    terrain.sitSpots.push({
-      id: 'sit-shrine',
-      label: 'Torii Shrine Steps',
-      dir: latLonToDir(10, 89),
-      radius: sampleTerrain(latLonToDir(10, 89)).radius + 0.3,
+    terrain.addBoxSolid(shrineDir, -Math.PI * 0.5, 3.45, 2.85, shrineBase + 0.5, 3.8);
+    terrain.addBoxPlatform('shrine-roof', shrineDir, -Math.PI * 0.5, 3.3, 2.8, shrineBase + 4.25);
+
+    const stepDir = latLonToDir(10, 88.5);
+    registerTouristSpot({
+      id: 'spot-shrine-veranda',
+      label: 'Kitsune Shrine Steps',
+      district: 'torii-shrine',
+      blurb: 'Rang the golden suzu bell beneath the stone foxes.',
+      dir: stepDir,
+      seatTopRadius: sampleTerrain(stepDir).radius + 0.55,
       yawDir: shrineDir,
     });
   }
 
-  // Bamboo Grove & Spinning Pinwheel Windmills (+X / +Z-east)
+  // Destructible Bamboo Grove (+X / +Z-east)
   const bambooMat = createToonMaterial('#5fa862');
   const bambooNodeMat = createToonMaterial('#82c47d');
   for (let b = 0; b < 26; b++) {
@@ -837,7 +1012,9 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     leaf.rotation.z = -0.3;
     stalkGroup.add(leaf);
 
-    const dir = placeAtLatLon(stalkGroup, lat, lon, b * 0.7);
+    const { dir, baseRadius } = placeAtLatLon(stalkGroup, lat, lon, b * 0.7);
+    const destId = `dest-bamboo-${b}`;
+    terrain.solids.push({ dir, arcRadius: 0.18, baseRadius, topRadius: baseRadius + height, destructibleId: destId });
     registry.bamboos.push({
       id: `bamboo-${b}`,
       dir,
@@ -846,9 +1023,37 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
       swayAngle: 0,
       phase: b * 0.65,
     });
+    registry.destructibles.push({
+      id: destId,
+      label: 'Bamboo Stalk',
+      kind: 'bamboo',
+      dir,
+      worldPos: dir.clone().multiplyScalar(baseRadius + 1.5),
+      group: stalkGroup,
+      hitRadius: 0.85,
+      debrisColors: ['#5fa862', '#82c47d', '#c5e8a6'],
+      destroyed: false,
+      respawnTimer: 0,
+    });
   }
 
-  // Spinning Windmills & Furin Wind Chimes (Gale-reactive!)
+  // Bamboo Grove Bench (Tourist Spot #6)
+  {
+    const bench = createBenchMesh('#74b375');
+    const { dir: bDir, baseRadius: bBase } = placeAtLatLon(bench, 11.5, 112.5, 0.6);
+    terrain.addBoxSolid(bDir, 0.6, 1.7, 0.65, bBase, 0.7);
+    registerTouristSpot({
+      id: 'spot-bamboo-bench',
+      label: 'Bamboo Grove Bench',
+      district: 'torii-shrine',
+      blurb: 'Listened to the whispering stalks in the emerald bamboo forest.',
+      dir: bDir,
+      seatTopRadius: bBase + 0.55,
+      yawDir: latLonToDir(10, 94),
+    });
+  }
+
+  // Spinning Windmills
   const windmillCoords: [number, number][] = [
     [19, 80],
     [-6, 108],
@@ -874,7 +1079,8 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     const hub = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), createToonMaterial('#e7dfd0'));
     rotor.add(hub);
     mill.add(post, rotor);
-    const dir = placeAtLatLon(mill, lat, lon, 0.4);
+    const { dir, baseRadius } = placeAtLatLon(mill, lat, lon, 0.4);
+    terrain.solids.push({ dir, arcRadius: 0.24, baseRadius, topRadius: baseRadius + 3.4 });
     registry.windTargets.push({
       id: `windmill-${idx}`,
       dir,
@@ -885,7 +1091,7 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     });
   });
 
-  // Stone Lanterns along Torii Shrine & Sakura paths
+  // Destructible Stone Lanterns
   [
     [4, 65],
     [8, 78],
@@ -905,21 +1111,34 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     glowBox.scale.setScalar(0.68);
     glowBox.position.y = 1.18;
     stoneLantern.add(ped, glowBox, cap);
-    placeAtLatLon(stoneLantern, lat, lon, 0);
+    const { baseRadius } = placeAtLatLon(stoneLantern, lat, lon, 0);
     registry.lanterns.push(target);
+
+    const destId = `dest-stone-lantern-${idx}`;
+    terrain.solids.push({ dir, arcRadius: 0.32, baseRadius, topRadius: baseRadius + 1.55, destructibleId: destId });
+    registry.destructibles.push({
+      id: destId,
+      label: 'Stone Lantern',
+      kind: 'lantern',
+      dir,
+      worldPos: dir.clone().multiplyScalar(baseRadius + 0.8),
+      group: stoneLantern,
+      hitRadius: 1.0,
+      debrisColors: ['#cfc8b8', '#a8a296', '#ffe38c'],
+      destroyed: false,
+      respawnTimer: 0,
+    });
   });
 
   // =========================================================================
   // 3. SAKURA CANAL & TEA GARDEN (-Z, lon ~180)
   // =========================================================================
-  // Arched Vermilion Bridge over Sakura Canal (lat 2, lon 180)
   {
     const bridge = new THREE.Group();
     const deckMat = createToonMaterial('#dc5445');
     const railMat = createToonMaterial('#b93c31');
     const plankMat = createToonMaterial('#a67855');
 
-    // Arched bridge segments
     const deck = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.35, 2.3), plankMat);
     deck.position.y = 1.32;
     deck.castShadow = true;
@@ -945,27 +1164,28 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
       });
     });
 
-    bridge.add(deck, archL, archR);
+    // Small viewing bench on the bridge edge
+    const bSeat = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.12, 0.44), woodWarm);
+    bSeat.position.set(0, 1.78, -0.82);
+    bridge.add(deck, archL, archR, bSeat);
+
     const bridgeDir = latLonToDir(2, 180);
     alignObjectOnPlanet(bridge, bridgeDir, WATER_RADIUS - 0.1, 0);
     worldRoot.add(bridge);
 
-    terrain.platforms.push({
-      id: 'sakura-bridge',
+    terrain.addBoxPlatform('sakura-bridge', bridgeDir, 0, 8.6, 2.4, WATER_RADIUS + 1.4);
+    registerTouristSpot({
+      id: 'spot-bridge',
+      label: 'Sakura Canal Bridge',
+      district: 'sakura-canal',
+      blurb: 'Watched colorful koi drift under blooming sakura petals.',
       dir: bridgeDir,
-      surfaceRadius: WATER_RADIUS + 1.4,
-      diskRadius: 3.1,
-    });
-    terrain.sitSpots.push({
-      id: 'sit-bridge',
-      label: 'Sakura Bridge',
-      dir: bridgeDir,
-      radius: WATER_RADIUS + 1.4,
+      seatTopRadius: WATER_RADIUS + 1.78,
       yawDir: latLonToDir(12, 180),
     });
   }
 
-  // Animated Koi Fish swimming inside Sakura Canal!
+  // Animated Koi Fish swimming inside Sakura Canal
   const koiColors = ['#f06841', '#f7f4e9', '#ebb949', '#e85d56'];
   for (let k = 0; k < 5; k++) {
     const pivot = new THREE.Group();
@@ -990,7 +1210,7 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     });
   }
 
-  // Tatami Tea Pavilion with Theo & Menthy Guestbook Easter Egg (lat 6, lon -162)
+  // Tatami Tea Pavilion with Theo & Menthy Guestbook Easter Egg
   {
     const pav = new THREE.Group();
     const floor = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.45, 4.4), createToonMaterial('#c8bc8c'));
@@ -998,12 +1218,13 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     floor.receiveShadow = true;
 
     const beamMat = createToonMaterial('#6b4d3e');
-    [
+    const postOffsets: [number, number][] = [
       [-1.95, -1.95],
       [1.95, -1.95],
       [-1.95, 1.95],
       [1.95, 1.95],
-    ].forEach(([px, pz]) => {
+    ];
+    postOffsets.forEach(([px, pz]) => {
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 2.6, 6), beamMat);
       post.position.set(px, 1.55, pz);
       post.castShadow = true;
@@ -1015,7 +1236,6 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     roof.position.y = 3.55;
     roof.castShadow = true;
 
-    // Low tea table + matcha cups + Guestbook doodle!
     const table = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.35, 1.0), beamMat);
     table.position.set(0, 0.62, 0);
     const cupMat = createToonMaterial('#7fb883');
@@ -1031,12 +1251,11 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     );
     book.position.set(0, 0.82, 0);
 
-    // Floor cushions (Zabuton)
     const cushMat = createToonMaterial('#db5f57');
-    const cush1 = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.12, 0.62), cushMat);
-    cush1.position.set(-0.95, 0.5, 0.55);
-    const cush2 = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.12, 0.62), createToonMaterial('#5f91b8'));
-    cush2.position.set(0.95, 0.5, -0.55);
+    const cush1 = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.14, 0.68), cushMat);
+    cush1.position.set(-1.15, 0.52, 0.6);
+    const cush2 = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.14, 0.68), createToonMaterial('#5f91b8'));
+    cush2.position.set(1.15, 0.52, -0.6);
 
     const pavDir = latLonToDir(6, -162);
     const { group: pavLantern, target: pavLanTarget } = createPaperLantern(
@@ -1048,24 +1267,40 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     registry.lanterns.push(pavLanTarget);
 
     pav.add(floor, roof, table, cup1, cup2, book, cush1, cush2, pavLantern);
-    placeAtLatLon(pav, 6, -162, 0.35);
+    const { baseRadius: pavBase } = placeAtLatLon(pav, 6, -162, 0.35);
 
-    terrain.platforms.push({
-      id: 'tea-pavilion',
-      dir: pavDir,
-      surfaceRadius: sampleTerrain(pavDir).radius + 0.45,
-      diskRadius: 2.35,
-    });
-    terrain.sitSpots.push({
-      id: 'sit-tea-pavilion',
+    terrain.addBoxPlatform('tea-pavilion', pavDir, 0.35, 4.4, 4.4, pavBase + 0.45);
+    terrain.addBoxPlatform('tea-pavilion-roof', pavDir, 0.35, 3.8, 3.8, pavBase + 3.5);
+    // Low tea table solid & 4 corner posts
+    terrain.addBoxSolid(pavDir, 0.35, 1.5, 1.0, pavBase + 0.45, 0.45);
+    const { axisX, axisZ } = getPlanetTangentAxes(pavDir, 0.35);
+    for (const [px, pz] of postOffsets) {
+      const pDir = pavDir
+        .clone()
+        .addScaledVector(axisX, px / PLANET_RADIUS)
+        .addScaledVector(axisZ, pz / PLANET_RADIUS)
+        .normalize();
+      terrain.solids.push({ dir: pDir, arcRadius: 0.16, baseRadius: pavBase + 0.45, topRadius: pavBase + 3.0 });
+    }
+
+    const cushDir = pavDir
+      .clone()
+      .addScaledVector(axisX, -1.15 / PLANET_RADIUS)
+      .addScaledVector(axisZ, 0.6 / PLANET_RADIUS)
+      .normalize();
+    registerTouristSpot({
+      id: 'spot-tea-pavilion',
       label: 'Tea Pavilion Guestbook',
-      dir: pavDir,
-      radius: sampleTerrain(pavDir).radius + 0.45,
-      yawDir: latLonToDir(2, 180),
+      district: 'sakura-canal',
+      blurb: 'Sipped matcha beside Theo & Menthy’s signed guestbook.',
+      dir: cushDir,
+      seatTopRadius: pavBase + 0.58,
+      yawDir: pavDir,
+      isGroundMat: true,
     });
   }
 
-  // Stylized Trees across Sakura Canal, Meadows & Foothills (Bloom-reactive!)
+  // Stylized Trees with solid trunk colliders!
   const treeCoords: [number, number, boolean, number][] = [
     [-6, 170, true, 1.1],
     [10, 171, true, 1.05],
@@ -1088,17 +1323,27 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
   treeCoords.forEach(([lat, lon, sakura, scale], idx) => {
     const dir = latLonToDir(lat, lon);
     const { group, target } = createTreeGroup(`tree-${idx}`, dir, sakura, scale);
-    placeAtLatLon(group, lat, lon, idx * 0.9);
+    const { baseRadius } = placeAtLatLon(group, lat, lon, idx * 0.9);
+    terrain.solids.push({
+      dir,
+      arcRadius: 0.34 * scale,
+      baseRadius,
+      topRadius: baseRadius + 2.4 * scale,
+    });
     registry.trees.push(target);
   });
 
   // =========================================================================
   // 4. MT. FUJI ONSEN PEAK (+Y, lat 58..90)
   // =========================================================================
-  // Small red overlook Torii on Fuji shoulder
   {
-    const fujiTorii = createToriiGate(0.72);
-    placeAtLatLon(fujiTorii, 66, 8, 0);
+    const fujiTorii = createToriiGate(0.75);
+    const { dir, baseRadius } = placeAtLatLon(fujiTorii, 66, 8, 0);
+    const { axisX } = getPlanetTangentAxes(dir, 0);
+    for (const side of [-1, 1]) {
+      const pDir = dir.clone().addScaledVector(axisX, (side * 1.25 * 0.75) / PLANET_RADIUS).normalize();
+      terrain.solids.push({ dir: pDir, arcRadius: 0.2, baseRadius, topRadius: baseRadius + 2.4 });
+    }
   }
 
   // Steaming Onsen Hot Spring Pool at lat 58, lon 16
@@ -1123,12 +1368,10 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     const poolWater = new THREE.Mesh(new THREE.CylinderGeometry(2.05, 2.05, 0.25, 12), hotWaterMat);
     poolWater.position.y = 0.42;
 
-    // Bamboo water spout
     const spout = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.1, 6), bambooMat);
     spout.position.set(-1.8, 0.95, 0);
     spout.rotation.z = -0.8;
 
-    // Stylized rising cel-shaded steam puffs
     const steamMat = createToonMaterial('#f7f9fa', { transparent: true, opacity: 0.85 });
     for (let s = 0; s < 5; s++) {
       const puffGroup = new THREE.Group();
@@ -1151,86 +1394,128 @@ export function buildJapaneseWorld(scene: THREE.Scene, terrain: PlanetTerrain): 
     post.position.set(2.3, 0.8, 0.8);
 
     onsen.add(deck, rim, poolWater, spout, post, onsenLan);
-    placeAtLatLon(onsen, 58, 16, 0.3);
+    const { baseRadius: onsenBase } = placeAtLatLon(onsen, 58, 16, 0.3);
     registry.lanterns.push(onsenLanTarget);
 
     terrain.platforms.push({
       id: 'onsen-deck',
       dir: onsenDir,
-      surfaceRadius: sampleTerrain(onsenDir).radius + 0.4,
+      surfaceRadius: onsenBase + 0.4,
       diskRadius: 3.1,
     });
-    terrain.sitSpots.push({
-      id: 'sit-onsen',
-      label: 'Fuji Hot Spring',
+    registerTouristSpot({
+      id: 'spot-onsen',
+      label: 'Fuji Hot Spring Onsen',
+      district: 'fuji-onsen',
+      blurb: 'Soaked in volcanic steam with the yuzu onsen capybara.',
       dir: onsenDir,
-      radius: sampleTerrain(onsenDir).radius + 0.35,
+      seatTopRadius: onsenBase + 0.48,
+      yawDir: latLonToDir(0, 0),
+      isGroundMat: true,
+    });
+  }
+
+  // Mt. Fuji Summit Crater Bench (Tourist Spot #10!)
+  {
+    const bench = createBenchMesh('#dc4b3e');
+    const { dir: fDir, baseRadius: fBase } = placeAtLatLon(bench, 84.5, 4, 0);
+    terrain.addBoxSolid(fDir, 0, 1.7, 0.65, fBase, 0.7);
+    registerTouristSpot({
+      id: 'spot-fuji-summit',
+      label: 'Mt. Fuji Summit Bench',
+      district: 'fuji-onsen',
+      blurb: 'Reached the snowy top of tiny Japan!',
+      dir: fDir,
+      seatTopRadius: fBase + 0.55,
       yawDir: latLonToDir(0, 0),
     });
   }
 
   // =========================================================================
-  // 5. EQUATOR COASTAL TRAIN (Enoden-style loop around lat -17.5°)
+  // 5. DESTRUCTIBLE FESTIVAL CRATES & SAKE BARRELS ACROSS ALL DISTRICTS!
   // =========================================================================
-  {
-    const railRadius = PLANET_RADIUS + 0.34;
-    const latRad = THREE.MathUtils.degToRad(-17.5);
-    const ringRadius = Math.cos(latRad) * railRadius;
-    const ringY = Math.sin(latRad) * railRadius;
+  const crateMat = createToonMaterial('#c9945b');
+  const crateTrimMat = createToonMaterial('#7a5332');
+  const barrelMat = createToonMaterial('#efe6cf');
+  const barrelBandMat = createToonMaterial('#3f8a58');
 
-    // Twin sleek rails
-    const railMat = createToonMaterial('#49545e');
-    const railRing = new THREE.Mesh(new THREE.TorusGeometry(ringRadius, 0.06, 6, 96), railMat);
-    railRing.rotation.x = Math.PI * 0.5;
-    railRing.position.y = ringY;
-    worldRoot.add(railRing);
+  const propPlacements: {
+    lat: number;
+    lon: number;
+    kind: 'crate' | 'barrel';
+    revealTreasureId?: string;
+  }[] = [
+    // Secret crate behind Arcade holding Retro Famicom Cartridge!
+    { lat: 14.8, lon: 19.5, kind: 'crate', revealTreasureId: 'treasure-famicom' },
+    { lat: 6.5, lon: -11.5, kind: 'crate' },
+    { lat: 5.5, lon: -12.6, kind: 'crate' },
+    { lat: 0.5, lon: -10.5, kind: 'barrel' },
+    { lat: -0.6, lon: -11.4, kind: 'barrel' },
+    { lat: 15.0, lon: 8.8, kind: 'crate' },
+    { lat: 17.5, lon: 6.5, kind: 'barrel' },
+    { lat: -7.0, lon: 10.5, kind: 'crate' },
+    { lat: 2.0, lon: 48.0, kind: 'barrel' },
+    { lat: 3.5, lon: 50.0, kind: 'barrel' },
+    { lat: 16.0, lon: 86.0, kind: 'crate' },
+    { lat: -3.0, lon: 164.0, kind: 'barrel' },
+    { lat: 12.0, lon: -158.0, kind: 'crate' },
+    { lat: 50.0, lon: 12.0, kind: 'barrel' },
+    { lat: 52.0, lon: 22.0, kind: 'crate' },
+  ];
 
-    // Animated two-car Enoden green-and-cream train
-    const trainPivot = new THREE.Group();
-    const carBodyMat = createToonMaterial('#508f62');
-    const carTopMat = createToonMaterial('#f2ead1');
-    const carWinMat = createToonMaterial('#90d2e8', {
-      emissive: '#ffe9a6',
-      emissiveIntensity: 0.25,
-    });
-
-    for (let c = 0; c < 2; c++) {
-      const car = new THREE.Group();
-      const lower = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.65, 2.35), carBodyMat);
-      lower.position.y = 0.42;
-      lower.castShadow = true;
-      const upper = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.48, 2.3), carTopMat);
-      upper.position.y = 0.96;
-      upper.castShadow = true;
-      const win = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.32, 1.85), carWinMat);
-      win.position.y = 0.95;
-      car.add(lower, upper, win);
-
-      if (c === 0) {
-        const hl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 6, 6), registry.trainHeadlightMat);
-        hl.position.set(0, 0.55, 1.2);
-        car.add(hl);
-      }
-
-      const angle = c * 0.088;
-      const dir = new THREE.Vector3(
-        Math.cos(latRad) * Math.sin(angle),
-        Math.sin(latRad),
-        Math.cos(latRad) * Math.cos(angle),
-      ).normalize();
-      const tangent = new THREE.Vector3(Math.cos(angle), 0, -Math.sin(angle)).normalize();
-      const basis = buildSurfaceBasis(dir, tangent);
-      car.position.copy(dir).multiplyScalar(railRadius);
-      car.quaternion.copy(basis.quaternion);
-      trainPivot.add(car);
+  propPlacements.forEach((p, idx) => {
+    const g = new THREE.Group();
+    if (p.kind === 'crate') {
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.95, 0.95), crateMat);
+      box.position.y = 0.48;
+      box.castShadow = true;
+      box.receiveShadow = true;
+      const band1 = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.12, 1.0), crateTrimMat);
+      band1.position.y = 0.85;
+      const band2 = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.12, 1.0), crateTrimMat);
+      band2.position.y = 0.12;
+      g.add(box, band1, band2);
+    } else {
+      const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, 1.05, 10), barrelMat);
+      cyl.position.y = 0.52;
+      cyl.castShadow = true;
+      cyl.receiveShadow = true;
+      const hoop = new THREE.Mesh(new THREE.CylinderGeometry(0.47, 0.47, 0.24, 10), barrelBandMat);
+      hoop.position.y = 0.52;
+      const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.08, 10), crateTrimMat);
+      lid.position.y = 1.04;
+      g.add(cyl, hoop, lid);
     }
 
-    worldRoot.add(trainPivot);
-    registry.trainPivot = trainPivot;
-  }
+    const { dir, baseRadius } = placeAtLatLon(g, p.lat, p.lon, idx * 0.7);
+    const destId = `dest-${p.kind}-${idx}`;
+    terrain.solids.push({
+      dir,
+      arcRadius: 0.52,
+      baseRadius,
+      topRadius: baseRadius + 1.05,
+      destructibleId: destId,
+    });
+    registry.destructibles.push({
+      id: destId,
+      label: p.kind === 'crate' ? 'Wooden Crate' : 'Sake Barrel',
+      kind: p.kind,
+      dir,
+      worldPos: dir.clone().multiplyScalar(baseRadius + 0.55),
+      group: g,
+      hitRadius: 1.05,
+      debrisColors:
+        p.kind === 'crate'
+          ? ['#c9945b', '#7a5332', '#f0c34e']
+          : ['#efe6cf', '#3f8a58', '#d9463e'],
+      destroyed: false,
+      respawnTimer: 0,
+      revealTreasureId: p.revealTreasureId,
+    });
+  });
 
   // =========================================================================
-  // 6. INSTANCED SWAYING GRASS TUFTS (420 blades across meadows & hills)
+  // 6. INSTANCED SWAYING GRASS TUFTS
   // =========================================================================
   {
     const bladeGeo = new THREE.ConeGeometry(0.11, 0.45, 3);

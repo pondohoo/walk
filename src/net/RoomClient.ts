@@ -6,6 +6,7 @@ import type {
   PlayerSnapshot,
   PowerCastEvent,
   ServerMessage,
+  SkyMode,
   WorldState,
 } from '../../shared/protocol.ts';
 import type { CharacterRig } from '../character/CharacterRig.ts';
@@ -239,6 +240,7 @@ export class RoomClient {
     flying: boolean,
     sitting: boolean,
     outfit: OutfitState,
+    ridingTrain = false,
   ): void {
     if (this.status !== 'connected') return;
     const now = performance.now();
@@ -253,10 +255,16 @@ export class RoomClient {
         speed,
         flying,
         sitting,
+        ridingTrain,
         castingPower: null,
         outfit,
       },
     });
+  }
+
+  sendSkyChange(skyMode: SkyMode): void {
+    if (this.status !== 'connected') return;
+    this.send({ type: 'sky_change', skyMode });
   }
 
   sendOutfit(outfit: OutfitState): void {
