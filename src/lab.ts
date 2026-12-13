@@ -8,7 +8,7 @@ import { ToonPipeline } from './rendering/ToonPipeline.ts';
  * Character lab: renders Theo & Menthy in isolation for look-dev.
  * Query params:
  *   ?view=front|back|side|three   camera angle (default three-quarter)
- *   &pose=idle|walk|run|fly|sit|cast|jump
+ *   &pose=fit|idle|walk|run|fly|sit|cast|jump
  *   &zoom=1.0                     camera distance multiplier
  *   &grid=hat|shirt|pants         lineup of every garment in a slot
  *   &theo=hat,shirt,pants&menthy=…  override outfits (ids), colors via &tc=#hex,#hex,#hex
@@ -50,6 +50,7 @@ scene.add(ground);
 
 const pose = params.get('pose') ?? 'idle';
 const anim: CharacterAnimationState = {
+  fitting: pose === 'fit',
   speed: pose === 'walk' ? 4.8 : pose === 'run' ? 7.5 : pose === 'fly' ? 12 : 0,
   flying: pose === 'fly',
   sitting: pose === 'sit',
@@ -71,7 +72,8 @@ function outfitFor(char: CharacterId): OutfitState {
 const rigs: CharacterRig[] = [];
 const grid = params.get('grid') as 'hat' | 'shirt' | 'pants' | null;
 const swatches = ['#2c2f36', '#f29eb9', '#6ca875', '#384b7a', '#dc5445', '#eab749', '#6fb6e0', '#f2ead4'];
-let span = 1.6;
+const spacing = pose === 'fit' ? 1.38 : 1.05;
+let span = spacing * 2;
 if (grid) {
   const items = GARMENTS_BY_SLOT[grid];
   items.forEach((item, i) => {
@@ -80,15 +82,15 @@ if (grid) {
     (o as unknown as Record<string, string>)[grid] = item.id;
     (o as unknown as Record<string, string>)[`${grid}Color`] = swatches[i % swatches.length];
     const rig = new CharacterRig(char, o, false);
-    rig.root.position.x = (i - (items.length - 1) / 2) * 1.05;
+    rig.root.position.x = (i - (items.length - 1) / 2) * spacing;
     scene.add(rig.root);
     rigs.push(rig);
   });
-  span = items.length * 1.05;
+  span = items.length * spacing;
 } else {
   (['theo', 'menthy'] as CharacterId[]).forEach((char, i) => {
     const rig = new CharacterRig(char, outfitFor(char), false);
-    rig.root.position.x = i === 0 ? -0.55 : 0.55;
+    rig.root.position.x = (i - 0.5) * spacing;
     scene.add(rig.root);
     rigs.push(rig);
   });
@@ -97,10 +99,15 @@ if (grid) {
 const view = params.get('view') ?? 'three';
 const zoom = Number(params.get('zoom') ?? '1');
 const yaw = { front: 0, back: Math.PI, side: Math.PI / 2, three: 0.55 }[view] ?? 0.55;
-const dist = Math.max(5.2, span * 2.1) * zoom;
+// Rotate each character in place so profiles never line up behind one another.
+for (const rig of rigs) rig.root.rotation.y = -yaw;
 const targetY = Number(params.get('ty') ?? (pose === 'sit' ? '0.8' : '1.15'));
-camera.position.set(Math.sin(yaw) * dist, targetY + 0.35 * zoom + 0.3, Math.cos(yaw) * dist);
-camera.lookAt(0, targetY, 0);
+function frameLineup(): void {
+  const dist = Math.max(4.65, span / (2 * camera.aspect * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)))) * zoom;
+  camera.position.set(0, targetY + (pose === 'fit' ? 0.14 : 0.35 * zoom + 0.3), dist);
+  camera.lookAt(0, targetY, 0);
+}
+frameLineup();
 
 let last = performance.now();
 let frames = 0;
@@ -124,4 +131,5 @@ window.addEventListener('resize', () => {
   pipeline.resize(window.innerWidth, window.innerHeight, 1);
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  frameLineup();
 });

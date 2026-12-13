@@ -1,249 +1,331 @@
 import * as THREE from 'three';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { CharacterId } from '../../../shared/protocol.ts';
-import { headSurface } from './Head.ts';
-import { gridGeometry, mesh, shade, smoothstep, sweepGeometry, toon, type V3 } from './Shapes.ts';
+import { curve, gridGeometry, mesh, smoothstep, sweepGeometry, toon, type V3 } from './Shapes.ts';
 
-/** Point on the scalp. theta from crown (0) downward, az 0 = front, +az toward +x. */
-export function scalp(theta: number, az: number, k = 1, out = new THREE.Vector3()): THREE.Vector3 {
-  const d = new THREE.Vector3(Math.sin(theta) * Math.sin(az), Math.cos(theta), Math.sin(theta) * Math.cos(az));
-  return headSurface(d, out).multiplyScalar(k);
-}
+const sand = '#d89a58';
+const chestnut = '#342432';
 
-function hairlineTheta(az: number, front: number, side: number, back: number): number {
-  const a = Math.abs(az);
-  if (a < Math.PI / 2) return THREE.MathUtils.lerp(front, side, Math.pow(a / (Math.PI / 2), 1.6));
-  return THREE.MathUtils.lerp(side, back, (a - Math.PI / 2) / (Math.PI / 2));
-}
-
-function capGeometry(k: number, front: number, side: number, back: number, colorAt?: (theta: number, maxT: number) => THREE.Color): THREE.BufferGeometry {
-  const g = gridGeometry(14, 64, (u, v) => {
-    const az = -Math.PI + u * Math.PI * 2;
-    const theta = v * hairlineTheta(az, front, side, back);
-    return scalp(Math.max(0.0001, theta), az, k).toArray() as V3;
-  }, true);
-  if (colorAt) {
-    const colors: number[] = [];
-    const uv = g.attributes.uv;
-    for (let i = 0; i < uv.count; i++) {
-      const az = -Math.PI + uv.getX(i) * Math.PI * 2;
-      const maxT = hairlineTheta(az, front, side, back);
-      const c = colorAt(uv.getY(i) * maxT, maxT);
-      colors.push(c.r, c.g, c.b);
-    }
-    g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  }
-  return g;
-}
-
-/* ---------------------------------------------------------------- Theo: curls */
-
-const curlTemplates: THREE.BufferGeometry[] = [];
-function curlGeometry(variant: number): THREE.BufferGeometry {
-  if (curlTemplates[variant]) return curlTemplates[variant];
-  const sweepArc = [1.55, 1.75, 1.95][variant] * Math.PI;
-  const pts: THREE.Vector3[] = [];
-  for (let i = 0; i <= 14; i++) {
-    const t = i / 14;
-    const ang = -0.9 + t * sweepArc;
-    const rad = 0.95 - t * 0.32;
-    pts.push(new THREE.Vector3(Math.cos(ang) * rad, Math.sin(ang) * rad * 0.86, 0.12 + Math.sin(t * Math.PI) * 0.32));
-  }
-  const path = new THREE.CatmullRomCurve3(pts);
-  const g = sweepGeometry(
-    path,
-    (t) => (0.56 + 0.16 * Math.sin(t * Math.PI)) * Math.min(1, (1 - t) * 4.5 + 0.12) * Math.min(1, t * 8 + 0.55),
-    { rows: 22, sides: 9, flatten: 0.9, up: new THREE.Vector3(0, 0, 1) },
+/** One continuous mass behind the part and ear line, including the nape. */
+function cap(root: THREE.Group, theo: boolean): void {
+  const g = gridGeometry(
+    12,
+    48,
+    (u, v) => {
+      const a = (u - 0.5) * Math.PI * 2;
+      const side = smoothstep(Math.abs(a), 0.52, 1.55);
+      const back = smoothstep(Math.abs(a), 1.42, 2.45);
+      const edge = 1.26 + side * 0.32 + back * 0.95 + 0.06 * Math.sin(7 * a);
+      const theta = v * edge;
+      const wave = theo ? 0.033 * Math.cos(9 * a + 3 * v) + 0.028 * Math.cos(17 * a - v) : 0;
+      const r = Math.sin(theta) * (1 + wave);
+      return [0.314 * r * Math.sin(a), 0.355 * Math.cos(theta), 0.329 * r * Math.cos(a) - 0.026];
+    },
+    true,
   );
-  g.userData.shared = true;
-  curlTemplates[variant] = g;
-  return g;
+  mesh(g, toon(theo ? sand : chestnut, { doubleSide: true }), root);
 }
 
-const clumpTemplates: THREE.BufferGeometry[] = [];
-function clumpGeometry(variant: number): THREE.BufferGeometry {
-  if (clumpTemplates[variant]) return clumpTemplates[variant];
-  const g = new THREE.SphereGeometry(1, 20, 14);
-  g.deleteAttribute('uv');
-  const merged = mergeVertices(g, 1e-4);
-  const p = merged.attributes.position;
-  const v = new THREE.Vector3();
-  const lobes = 3 + variant;
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i);
-    const phi = Math.atan2(v.y, v.x);
-    const bump = 1 + 0.035 * Math.sin(phi * lobes + variant) * Math.sqrt(Math.max(0, 1 - v.z * v.z));
-    v.multiplyScalar(bump);
-    p.setXYZ(i, v.x, v.y, v.z);
-  }
-  merged.deleteAttribute('normal');
-  merged.computeVertexNormals();
-  merged.userData.shared = true;
-  clumpTemplates[variant] = merged;
-  return merged;
-}
-
-function buildTheoHair(root: THREE.Group): void {
-  const tones = ['#c39257', '#dcb06f', '#e9c88d', '#cfa062', '#b98a4e', '#f0d49f'];
-  const front = 0.36 * Math.PI;
-  const side = 0.5 * Math.PI;
-  const back = 0.86 * Math.PI;
-  const cap = mesh(capGeometry(1.035, front + 0.06, side, back), toon('#a97d4b'), root);
-  cap.name = 'hair-cap';
-  cap.userData.crown = false;
-
-  let index = 0;
-  const addCurl = (theta: number, az: number, k: number, r: number, crown: boolean): void => {
-    const n = scalp(theta, az, 1).normalize();
-    n.y += 0.12;
-    n.normalize();
-    // A puffy curl clump, sunk into the cap so the silhouette reads as a curly cloud.
-    const lock = new THREE.Group();
-    lock.position.copy(scalp(theta, az, k));
-    lock.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
-    lock.rotateZ(Math.sin(index * 2.31) * Math.PI);
-    lock.userData.crown = crown;
-    root.add(lock);
-    const tone = tones[index % tones.length];
-    const blob = mesh(clumpGeometry(index % 3), toon(tone), lock);
-    blob.scale.set(r, r * 0.92, r * 0.62);
-    blob.name = 'curl';
-    // Spiral accent drawn on the clump (no ink, so the hair stays clean).
-    const accent = mesh(curlGeometry(index % 3), toon(shade(tone, index % 2 ? 1.16 : 0.8)), lock);
-    accent.scale.set(r * 0.66, r * 0.66, r * 0.55);
-    accent.position.z = r * 0.5;
-    accent.userData.noOutline = true;
-    index++;
-  };
-
-  const rings: [number, number, number][] = [
-    // theta, count, scale-out
-    [0.0, 1, 1.1],
-    [0.3, 7, 1.1],
-    [0.58, 12, 1.09],
-    [0.86, 16, 1.08],
-    [1.12, 18, 1.07],
-    [1.38, 19, 1.05],
-    [1.62, 18, 1.03],
-    [1.86, 16, 1.02],
-    [2.1, 13, 1.0],
-    [2.32, 10, 0.98],
-    [2.52, 8, 0.96],
-  ];
-  rings.forEach(([theta, count, k], ri) => {
-    for (let i = 0; i < count; i++) {
-      const az = THREE.MathUtils.euclideanModulo((i / count) * Math.PI * 2 + ri * 0.41, Math.PI * 2) - Math.PI;
-      const limit = hairlineTheta(az, front, side, back);
-      const frontal = Math.abs(az) < 2.1 ? 0.22 : 0.04;
-      if (theta > limit - frontal) continue;
-      const jitter = Math.sin(i * 3.7 + ri) * 0.05;
-      addCurl(theta + jitter, az, k, 0.076 + (Math.sin(i * 1.9 + ri * 2.2) + 1) * 0.01, theta < 0.95);
-    }
+/** Broad ribbon-like locks taper to a point. Keep the cross-section facing out. */
+function lock(
+  parent: THREE.Group,
+  points: V3[],
+  width: number,
+  color: string,
+  out: V3 = [0, 0, 1],
+  tip?: string,
+  crown = false,
+): void {
+  const start = new THREE.Color(color);
+  const end = new THREE.Color(tip ?? color);
+  const g = sweepGeometry(curve(points), (t) => width * (0.64 + 0.42 * Math.sin(Math.PI * t)) * (1 - t ** 3), {
+    rows: points.length * 3,
+    sides: 8,
+    flatten: 0.48,
+    up: new THREE.Vector3(...out),
+    colorAt: (t) => start.clone().lerp(end, smoothstep(t, 0.36, 0.87)),
   });
-  // Curly fringe tumbling onto the forehead.
-  for (let i = 0; i < 6; i++) {
-    const az = -0.9 + (i / 5) * 1.8;
-    const limit = hairlineTheta(az, front, side, back);
-    addCurl(limit - 0.05 + Math.sin(i * 2.7) * 0.03, az, 1.04, 0.062 + (i % 3) * 0.008, false);
-  }
-
-  // Silver hoop in the left ear.
-  const hoop = mesh(new THREE.TorusGeometry(0.03, 0.0065, 6, 16), toon('#dfe5ea'), root, [-0.306, -0.108, 0.006]);
-  hoop.rotation.y = Math.PI / 2;
+  const piece = mesh(g, toon('#ffffff', { vertexColors: true }), parent);
+  piece.userData.crown = crown;
 }
 
-/* ---------------------------------------------------------- Menthy: balayage */
-
-const ROOT = new THREE.Color('#3a2a23');
-const MID = new THREE.Color('#7c5a3f');
-
-function balayage(t: number, tip: THREE.Color, start = 0.16): THREE.Color {
-  const c = ROOT.clone();
-  const a = smoothstep(t, start, start + 0.18);
-  c.lerp(MID, a);
-  c.lerp(tip, smoothstep(t, start + 0.12, start + 0.48));
-  return c;
-}
-
-function buildMenthyHair(root: THREE.Group, back: THREE.Group): void {
-  const front = 0.375 * Math.PI;
-  const side = 0.6 * Math.PI;
-  const backT = 0.88 * Math.PI;
-  const vc = toon('#ffffff', { vertexColors: true });
-  const cap = mesh(
-    capGeometry(1.03, front, side, backT, (theta, maxT) => {
-      const c = ROOT.clone();
-      return c.lerp(MID, smoothstep(theta / maxT, 0.7, 1.0) * 0.5);
-    }),
-    vc,
-    root,
-  );
-  cap.name = 'hair-cap';
-
-  const tips = ['#ecd3a0', '#dfc08a', '#f2dcae', '#d6b37b'].map((h) => new THREE.Color(h));
-  let index = 0;
-  const lock = (parent: THREE.Group, pts: THREE.Vector3[], width: number, outward: THREE.Vector3, start = 0.16): void => {
-    const path = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
-    const tip = tips[index % tips.length];
-    const g = sweepGeometry(
-      path,
-      (t) => width * (0.75 + 0.35 * Math.sin(Math.min(1, t * 1.4) * Math.PI * 0.5)) * Math.max(0.3, 1 - Math.pow(t, 3) * 0.7),
-      { rows: 24, sides: 8, flatten: 0.38, up: outward, colorAt: (t) => balayage(t, tip, start) },
-    );
-    const m = mesh(g, vc, parent);
-    m.name = 'hair-lock';
-    index++;
-  };
-
-  for (const s of [-1, 1]) {
-    // Top layer: from the centre part, over the crown and temples, down the sides.
-    for (let j = 0; j < 9; j++) {
-      const azF = s * (0.8 + j * 0.16);
-      const partTheta = 0.98 - j * 0.11;
-      const out = new THREE.Vector3(Math.sin(azF), 0.1, Math.cos(azF)).normalize();
-      const p0 = scalp(partTheta, s * 0.03, 1.035);
-      const p1 = scalp(1.0, azF * 0.82, 1.06);
-      const p2 = scalp(1.55, azF, 1.085);
-      const p3 = scalp(1.95, azF * 1.04, 1.1);
-      const frontLock = j <= 1;
-      const hang = frontLock
-        ? [new THREE.Vector3(s * (0.255 - j * 0.01), -0.4, 0.15 - j * 0.03), new THREE.Vector3(s * (0.23 - j * 0.01), -0.7, 0.165 - j * 0.035)]
-        : [new THREE.Vector3(p3.x * 0.86, -0.42, Math.min(-0.15, p3.z - 0.04)), new THREE.Vector3(p3.x * 0.8, -0.78, -0.19)];
-      if (frontLock) p3.z += 0.02;
-      lock(frontLock ? root : back, [p0, p1, p2, p3, ...hang], 0.064, out, frontLock ? 0.2 : 0.17);
-    }
-    // Face-framing pieces (lighter, a little shorter) from the part.
-    const out = new THREE.Vector3(s * 0.5, 0, 1).normalize();
+function theoHair(root: THREE.Group): void {
+  const gold = '#edb562';
+  const light = '#ffcb78';
+  // Stagger the waves so they read as a tousled silhouette from above, too.
+  for (let i = 0; i < 12; i++) {
+    const a = (i * Math.PI) / 6;
+    const h = 0.344 + 0.039 * Math.cos(i * 2.8);
+    const p = (r: number, y: number, twist: number): V3 => [r * Math.sin(a + twist), y, r * Math.cos(a + twist) - 0.023];
     lock(
       root,
-      [scalp(0.95, s * 0.06, 1.04), scalp(1.18, s * 0.62, 1.07), scalp(1.58, s * 0.95, 1.08), new THREE.Vector3(s * 0.285, -0.2, 0.12), new THREE.Vector3(s * 0.26, -0.52, 0.14)],
-      0.056,
-      out,
-      0.12,
+      [p(0.024, 0.322, -0.35), p(0.139, h, -0.32), p(0.272, 0.238, 0), p(0.325, 0.134, 0.02), p(0.33, 0.066, 0.25)],
+      0.104,
+      i % 3 ? gold : '#e5a75d',
+      [Math.sin(a), 0.7, Math.cos(a)],
+      undefined,
+      true,
+    );
+    if (i >= 3 && i <= 9) {
+      const y = -0.03 - 0.19 * Math.sin(((i - 3) * Math.PI) / 6);
+      lock(
+        root,
+        [p(0.267, 0.158, -0.26), p(0.316, 0.084, -0.16), p(0.305, y + 0.054, 0.09), p(0.332, y + 0.022, 0.29)],
+        0.099,
+        i % 2 ? sand : '#df9f55',
+        [Math.sin(a), 0, Math.cos(a)],
+      );
+    }
+  }
+  for (const s of [-1, 1]) {
+    lock(
+      root,
+      [
+        [s * 0.18, 0.209, 0.183],
+        [s * 0.276, 0.157, 0.157],
+        [s * 0.318, 0.056, 0.117],
+        [s * 0.292, 0.012, 0.118],
+        [s * 0.268, 0.041, 0.125],
+      ],
+      0.064,
+      gold,
+      [s, 0, 0.8],
     );
   }
-  // Back curtain filling the rear, swaying as one sheet.
-  for (let i = 0; i < 12; i++) {
-    const az = Math.PI - 1.15 + (i / 11) * 2.3;
-    const out = new THREE.Vector3(Math.sin(az), 0, Math.cos(az)).normalize();
-    const p0 = scalp(0.38 + (i % 2) * 0.12, az, 1.03);
-    const p1 = scalp(1.3, az, 1.065);
-    const p2 = scalp(2.05, az, 1.09);
-    const p3 = new THREE.Vector3(p2.x * 0.95, -0.44, Math.min(-0.17, p2.z));
-    const p4 = new THREE.Vector3(p2.x * 0.9, -0.82 - Math.sin(i * 1.7) * 0.04, -0.19);
-    lock(back, [p0, p1, p2, p3, p4], 0.07, out, 0.18);
-  }
-
-  // Small silver hoops.
-  const silver = toon('#e3e9ee');
-  for (const s of [-1, 1]) {
-    const hoop = mesh(new THREE.TorusGeometry(0.026, 0.005, 6, 16), silver, root, [s * 0.302, -0.13, 0.03]);
-    hoop.rotation.y = Math.PI / 2;
-  }
+  lock(
+    root,
+    [
+      [-0.075, 0.29, 0.159],
+      [-0.187, 0.224, 0.225],
+      [-0.255, 0.099, 0.183],
+      [-0.229, -0.043, 0.171],
+    ],
+    0.083,
+    sand,
+  );
+  lock(
+    root,
+    [
+      [0.079, 0.314, 0.14],
+      [-0.039, 0.25, 0.26],
+      [-0.183, 0.127, 0.281],
+      [-0.275, 0.074, 0.213],
+      [-0.345, 0.102, 0.151],
+    ],
+    0.106,
+    gold,
+  );
+  lock(
+    root,
+    [
+      [0.16, 0.271, 0.16],
+      [0.082, 0.203, 0.292],
+      [-0.028, 0.148, 0.321],
+      [-0.091, 0.055, 0.302],
+      [-0.156, 0.024, 0.254],
+    ],
+    0.092,
+    light,
+  );
+  lock(
+    root,
+    [
+      [0.115, 0.278, 0.175],
+      [0.209, 0.208, 0.225],
+      [0.25, 0.086, 0.19],
+      [0.311, 0.064, 0.144],
+      [0.362, 0.136, 0.09],
+    ],
+    0.094,
+    gold,
+  );
+  lock(
+    root,
+    [
+      [0.14, 0.24, 0.23],
+      [0.147, 0.15, 0.271],
+      [0.07, 0.056, 0.294],
+      [0.028, 0.045, 0.268],
+    ],
+    0.054,
+    '#e7a453',
+  );
+  // Hooked ends break up the fringe and crown.
+  lock(
+    root,
+    [
+      [-0.245, 0.155, 0.228],
+      [-0.216, 0.095, 0.272],
+      [-0.152, 0.051, 0.314],
+      [-0.106, 0.081, 0.323],
+      [-0.126, 0.118, 0.326],
+      [-0.158, 0.105, 0.328],
+    ],
+    0.037,
+    '#f6c373',
+  );
+  lock(
+    root,
+    [
+      [0.073, 0.183, 0.303],
+      [0.099, 0.115, 0.31],
+      [0.061, 0.051, 0.322],
+      [0.008, 0.058, 0.322],
+      [-0.001, 0.095, 0.322],
+      [0.019, 0.106, 0.318],
+    ],
+    0.04,
+    gold,
+  );
+  lock(
+    root,
+    [
+      [-0.104, 0.331, 0.021],
+      [-0.082, 0.389, 0.078],
+      [-0.014, 0.414, 0.081],
+      [0.044, 0.385, 0.078],
+      [0.076, 0.342, 0.101],
+    ],
+    0.042,
+    light,
+    [0, 0, 1],
+    undefined,
+    true,
+  );
+  lock(
+    root,
+    [
+      [0.127, 0.285, 0.123],
+      [0.218, 0.344, 0.103],
+      [0.272, 0.305, 0.117],
+      [0.234, 0.269, 0.155],
+    ],
+    0.053,
+    gold,
+    [0, 0, 1],
+    undefined,
+    true,
+  );
 }
 
-/** Builds hair into `root` (head-centred). Back-hair locks go into `back` for sway. */
+function menthyHair(root: THREE.Group, back: THREE.Group): void {
+  // A continuous underlayer prevents gaps between the moving lengths.
+  const curtain = gridGeometry(
+    16,
+    32,
+    (u, t) => {
+      const a = u * Math.PI * 2;
+      const wave = Math.cos(5 * a + 3 * t);
+      const w = 0.295 + 0.019 * Math.sin(8 * t) - 0.026 * t;
+      return [
+        Math.sin(a) * w,
+        0.084 - t * (1.02 + 0.047 * wave),
+        -0.18 - 0.23 * smoothstep(t, 0.1, 0.64) + Math.cos(a) * (0.168 - t * 0.097) + 0.03 * wave * t,
+      ];
+    },
+    true,
+  );
+  const colors: number[] = [];
+  for (let i = 0; i < curtain.attributes.uv.count; i++) {
+    const t = curtain.attributes.uv.getY(i);
+    const c = new THREE.Color(chestnut).lerp(new THREE.Color('#c28655'), smoothstep(t, 0.33, 0.91));
+    colors.push(c.r, c.g, c.b);
+  }
+  curtain.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  mesh(curtain, toon('#ffffff', { vertexColors: true, doubleSide: true }), back);
+  for (let i = -3; i <= 3; i++) {
+    const x = i * 0.087;
+    const z = 0.096 * (i / 3) ** 2;
+    lock(
+      back,
+      [
+        [x * 0.64, 0.179, -0.264 + z],
+        [x, -0.087, -0.345 + z],
+        [x * 0.91, -0.405, -0.425 + z],
+        [x + 0.025, -0.74, -0.493 + z],
+        [x * 1.11 - 0.025, -1.045 + 0.065 * Math.sin(i * 3.8), -0.44 + z],
+      ],
+      0.088,
+      chestnut,
+      [0, 0, -1],
+      i % 2 ? '#eab876' : '#f0c78d',
+    );
+  }
+  for (const s of [-1, 1]) {
+    lock(
+      back,
+      [
+        [s * 0.176, 0.196, -0.141],
+        [s * 0.296, 0.008, -0.117],
+        [s * 0.285, -0.252, -0.19],
+        [s * 0.326, -0.615, -0.344],
+        [s * 0.27, -0.906, -0.37],
+        [s * 0.325, -0.995, -0.324],
+      ],
+      0.094,
+      chestnut,
+      [s, 0, 0],
+      '#f6cc8c',
+    );
+    lock(
+      root,
+      [
+        [0.076, 0.285, 0.142],
+        [s * 0.207, 0.205, 0.169],
+        [s * 0.284, 0.005, 0.104],
+        [s * 0.25, -0.219, 0.16],
+        [s * 0.206, -0.43, 0.226],
+        [s * 0.239, -0.631, 0.293],
+        [s * 0.17, -0.783, 0.282],
+      ],
+      0.062,
+      chestnut,
+      [s * 0.45, 0, 1],
+      '#efbf7e',
+    );
+  }
+  // Side part with a stepped fringe, leaving both brows partly visible.
+  lock(
+    root,
+    [
+      [0.106, 0.259, 0.159],
+      [0.023, 0.259, 0.226],
+      [-0.135, 0.145, 0.269],
+      [-0.229, 0.076, 0.18],
+      [-0.293, -0.061, 0.105],
+    ],
+    0.115,
+    '#402d3b',
+  );
+  lock(
+    root,
+    [
+      [0.104, 0.234, 0.19],
+      [0.052, 0.153, 0.293],
+      [-0.044, 0.083, 0.303],
+      [-0.168, 0.008, 0.244],
+    ],
+    0.056,
+    '#402d3b',
+  );
+  lock(
+    root,
+    [
+      [0.089, 0.271, 0.144],
+      [0.171, 0.205, 0.226],
+      [0.225, 0.096, 0.205],
+      [0.297, 0.017, 0.127],
+    ],
+    0.086,
+    '#402d3b',
+  );
+}
+
 export function buildHair(character: CharacterId, root: THREE.Group, back: THREE.Group): void {
-  if (character === 'theo') buildTheoHair(root);
-  else buildMenthyHair(root, back);
+  cap(root, character === 'theo');
+  if (character === 'theo') theoHair(root);
+  else menthyHair(root, back);
+  for (const s of character === 'theo' ? [-1] : [-1, 1]) {
+    const hoop = mesh(new THREE.TorusGeometry(0.031, 0.007, 6, 14), toon('#ffdf96'), root, [s * 0.296, -0.144, 0.025]);
+    hoop.rotation.y = s * 0.78;
+  }
 }

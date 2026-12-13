@@ -7,6 +7,8 @@ export interface GarmentOption {
 }
 
 export const WARDROBE_SWATCHES: { name: string; hex: string }[] = [
+  { name: 'Ink Navy', hex: '#183448' },
+  { name: 'Sand', hex: '#d3c6ae' },
   { name: 'Charcoal', hex: '#2c2f36' },
   { name: 'Plum Slate', hex: '#4e3e4d' },
   { name: 'Cream', hex: '#f2ead4' },
@@ -57,15 +59,15 @@ export const DEFAULT_OUTFITS: Record<CharacterId, OutfitState> = {
     hat: 'none',
     hatColor: '#2c2f36',
     shirt: 'oversized-tee',
-    shirtColor: '#2c2f36',
+    shirtColor: '#183448',
     pants: 'wide-pants',
-    pantsColor: '#2c2f36',
+    pantsColor: '#d3c6ae',
   },
   menthy: {
     hat: 'sunglasses',
     hatColor: '#2c2f36',
     shirt: 'fitted-top',
-    shirtColor: '#4e3e4d',
+    shirtColor: '#f2ead4',
     pants: 'maxi-skirt',
     pantsColor: '#4e3e4d',
   },

@@ -99,7 +99,7 @@ export function buildShoe(character: CharacterId): THREE.Group {
   const add = (g: THREE.BufferGeometry, color: string, doubleSide = false): THREE.Mesh => mesh(g, toon(color, { doubleSide }), shoe);
   const seam = (pts: V3[], color: string, radius = 0.0035, closed = false): THREE.Mesh => {
     const c = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p)), closed);
-    const m = add(new THREE.TubeGeometry(c, Math.max(24, pts.length * 3), radius, 5, closed), color);
+    const m = add(new THREE.TubeGeometry(c, Math.max(10, pts.length), radius, 5, closed), color);
     m.userData.noOutline = true;
     return m;
   };
@@ -131,11 +131,11 @@ export function buildShoe(character: CharacterId): THREE.Group {
     const bevel = 1 - 0.045 * Math.pow(Math.abs(v * 2 - 1), 3);
     return [p.x * bevel * 1.04, 0.005 + v * soleHeight + 0.014 * Math.pow(Math.max(0, (p.z - 0.14) / 0.18), 2), p.z * bevel * 1.02];
   };
-  add(surface(6, 80, solePoint, false, true), style.sole);
+  add(surface(4, 36, solePoint, false, true), style.sole);
   if (style.clog) {
     // Dark rubber tread under the cork footbed.
     add(
-      surface(2, 80, (v, u) => {
+      surface(2, 36, (v, u) => {
         const p = solePoint(0, u);
         return [p[0] * 1.005, p[1] + v * 0.02 - 0.004, p[2] * 1.005];
       }, false, true),
@@ -152,8 +152,8 @@ export function buildShoe(character: CharacterId): THREE.Group {
   const zStart = style.clog ? -0.07 : -0.155;
   add(
     surface(
-      64,
-      40,
+      28,
+      20,
       (v, u) => {
         const z = THREE.MathUtils.lerp(zStart, 0.305, v);
         const [w, h] = last(z);
@@ -190,17 +190,17 @@ export function buildShoe(character: CharacterId): THREE.Group {
     seam(Array.from({ length: 22 }, (_, i) => topPoint(0.2 - 0.03 * (1 - ((i / 21) * 2 - 1) ** 2), -0.9 + (i / 21) * 1.8, 0.004)), style.trim, 0.003);
   } else if (style.boot) {
     const shaftHeight = 0.34;
-    const shaft = surface(20, 48, (v, u) => {
+    const shaft = surface(7, 24, (v, u) => {
       const a = u * Math.PI * 2;
-      const w = 0.108 - 0.018 * Math.sin(v * Math.PI * 0.6);
-      const d = 0.116 - 0.022 * v;
-      return [Math.sin(a) * w, 0.11 + v * (shaftHeight - 0.11), -0.055 + Math.cos(a) * d];
+      const w = 0.116 - 0.012 * Math.sin(v * Math.PI * 0.6);
+      const d = 0.128 - 0.022 * v;
+      return [Math.sin(a) * w, 0.11 + v * (shaftHeight - 0.11), -0.016 + Math.cos(a) * d];
     });
     add(shaft, style.upper);
     seam(
       Array.from({ length: 48 }, (_, i) => {
         const a = (i / 48) * Math.PI * 2;
-        return [Math.sin(a) * 0.093, shaftHeight, -0.055 + Math.cos(a) * 0.096] as V3;
+        return [Math.sin(a) * 0.106, shaftHeight, -0.016 + Math.cos(a) * 0.109] as V3;
       }),
       style.trim,
       0.008,
@@ -214,11 +214,11 @@ export function buildShoe(character: CharacterId): THREE.Group {
     }
     for (let i = 0; i < 6; i++) {
       const y = 0.155 + i * 0.03;
-      const z = 0.07 - i * 0.004;
+      const z = 0.105 - i * 0.003;
       seam([[-0.05, y, z], [0, y + 0.012, z + 0.01], [0.05, y, z]], style.laces, 0.005);
       seam([[-0.05, y, z], [0, y - 0.01, z + 0.01], [0.05, y, z]], style.laces, 0.004);
     }
-    seam([[0, shaftHeight - 0.04, -0.17], [0, shaftHeight + 0.02, -0.168], [0, shaftHeight + 0.024, -0.15]], style.trim, 0.01);
+    seam([[0, shaftHeight - 0.04, -0.125], [0, shaftHeight + 0.02, -0.125], [0, shaftHeight + 0.024, -0.11]], style.trim, 0.01);
     // Lug sole ridges.
     for (const v of [0.25, 0.6]) seam(Array.from({ length: 60 }, (_, i) => solePoint(v, i / 60)), '#0c0a0a', 0.005, true);
   }
@@ -228,11 +228,12 @@ export function buildShoe(character: CharacterId): THREE.Group {
 /** White ribbed crew sock sitting on the shin above the clog. */
 export function buildSock(parent: THREE.Object3D, radius: number): void {
   const sock = shell(parent, '#f6f3ec', [
-    [-0.02, radius * 1.08],
-    [0.06, radius * 1.1],
+    [-0.042, radius * 1.07],
+    [0.052, radius * 1.105],
+    [0.074, radius * 1.14],
     [0.14, radius * 1.18],
     [0.17, radius * 1.24],
-  ], { zScale: 1, folds: 16, foldDepth: 0.0025, foldFade: 0, segments: 32 });
+  ], { zScale: 1, folds: 16, foldDepth: 0.001, foldFade: 0, segments: 32 });
   sock.name = 'sock';
   ring(parent, '#e9e5dc', radius * 1.24, 0.17, 1, 0.008);
 }

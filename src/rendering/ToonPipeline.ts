@@ -83,7 +83,7 @@ const OUTLINE_FRAGMENT = /* glsl */ `
 
 /**
  * Objects on this layer get ink only on their silhouette (depth edges), not on
- * internal creases — used for clumpy hair so it reads as one shape, not pebbles.
+ * internal creases — used for characters to preserve fine facial and garment details.
  */
 export const INK_SILHOUETTE_LAYER = 2;
 
@@ -95,7 +95,7 @@ export class ToonPipeline {
   private readonly colorTarget: THREE.WebGLRenderTarget;
   private readonly normalTarget: THREE.WebGLRenderTarget;
   private readonly normalMaterial: THREE.MeshNormalMaterial;
-  private readonly flatNormalMaterial = new THREE.MeshBasicMaterial({ color: 0x8080ff });
+  private readonly flatNormalMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 0.5, 1), side: THREE.DoubleSide });
   private readonly postScene: THREE.Scene;
   private readonly postCamera: THREE.OrthographicCamera;
   private readonly postMaterial: THREE.ShaderMaterial;
